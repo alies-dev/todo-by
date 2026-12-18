@@ -31,7 +31,7 @@
 
 ## 2. Scheduled tracking issue
 
-A scheduled scan catches chores that came due while nobody edited their files. These steps follow the install step of a job that runs `on: schedule` with `permissions: {contents: read, issues: write}`. They keep one open issue current and close it when nothing is left:
+A scheduled scan catches chores that came due while nobody edited their files. These steps follow the install step of a job that runs `on: {schedule: [{cron: '0 7 * * 1'}]}` with `permissions: {contents: read, issues: write}`. They keep one open issue current and close it when nothing is left:
 
 ```yaml
       - uses: actions/checkout@v7
