@@ -15,8 +15,11 @@ A tag can fire once a GitHub issue or pull request closes.
 | `.../issues/123#issuecomment-456` | a comment permalink; fragment and query are ignored |
 | `owner/repo#123` | rejected, quoting the exact URL to write instead |
 | `repo#123`, `GH-123`, `#12x` | rejected, naming the accepted spelling |
-| `.../-/issues/5`, `.../-/merge_requests/5/diffs`, `.../browse/KEY-5`, `.../pulls/5`, `.../pull-requests/5` | a GitLab, Jira, Gitea or Forgejo, or Bitbucket link: rejected as unsupported, never sent anywhere |
-| `https://gitlab.com/o/r/issues/5` | the same for any issue link on gitlab.com, codeberg.org or bitbucket.org |
+| `.../-/issues/5`, `.../-/merge_requests/5`, `.../-/work_items/5`, any of them with more path after the number (`.../-/merge_requests/5/diffs`) | a GitLab link on any host: rejected as unsupported, never sent anywhere |
+| `.../browse/KEY-5`, `.../pulls/5`, `.../pull-requests/5` | a Jira, Gitea or Forgejo, or Bitbucket link: the same |
+| `https://gitlab.com/o/r/issues/5` | on gitlab.com, codeberg.org or bitbucket.org (any port), an `issues`, `pull`, `pulls`, `pull-requests`, `merge_requests` or `work_items` segment followed by a number, with anything after it: the same |
+| `https://github.com/o/r/pulls/5` | rejected, quoting the `/pull/5` URL to write instead |
+| `.../-/r/issues/5` | rejected: no GitHub owner or repository is named `-` |
 
 ## The marker
 
