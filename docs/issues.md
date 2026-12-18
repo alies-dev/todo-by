@@ -2,7 +2,7 @@
 
 A tag can fire once a GitHub issue or pull request closes.
 
-```js
+```ts
 // @todo-by #123 drop the shim once the upstream bug closes
 // @todo-by https://github.com/acme/lib/issues/45 revert when their fix lands
 ```

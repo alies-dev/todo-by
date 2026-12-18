@@ -2,9 +2,9 @@
 
 A tag can fire once a date passes.
 
-```js
+```ts
 // @todo-by 2026-12-01 delete the new_checkout flag
-# @todo-by 2026-10 drop the Python 3.10 compat shim
+// @todo-by 2026-10 drop the Python 3.10 compat shim
 ```
 
 | Written as | Deadline |

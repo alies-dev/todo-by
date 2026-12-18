@@ -2,7 +2,7 @@
 
 A tag can fire once the project reaches a version, instead of on a date.
 
-```js
+```ts
 // @todo-by v2.0 drop legacy endpoint after v2 ships
 // @todo-by >v2.0 drop it only after 2.0 itself is out
 ```
