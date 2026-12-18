@@ -120,7 +120,7 @@ fn text_interleaves_tags_with_findings_and_counts_both() {
 #[test]
 fn an_unknown_current_version_keeps_its_tags_unchecked_and_still_fails() {
     let dir = tree("unchecked", PENDING);
-    // An unparseable version takes the same path as a missing one without
+    // An unparsable version takes the same path as a missing one without
     // asking git, which would answer from any repository enclosing the
     // temp dir. Exit 2 as without --all, but the tag is listed, not dropped.
     let out = run(
