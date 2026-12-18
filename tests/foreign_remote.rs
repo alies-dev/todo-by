@@ -280,21 +280,36 @@ fn a_hostless_remote_does_not_cost_the_other_its_trust() {
 }
 
 #[test]
-fn a_local_path_is_never_a_trusted_host() {
-    // Two Windows drive paths must not agree on a host named `c`.
-    let fixture = concat!("// todo-", "by https://c/o/r/issues/1 drive letter\n");
-    let checkout = Checkout::new(
-        "drive-letters",
-        &[("origin", "C:/mirror/app"), ("upstream", "C:/other/app")],
-        fixture,
+fn a_remote_host_that_cannot_be_read_withholds_all_remote_trust() {
+    // Fail closed: a host this tool cannot represent might be the very one
+    // the other remote names, or a different one.
+    let fixture = concat!(
+        "// todo-",
+        "by https://ghe.example/team/app/issues/5 own host\n",
     );
-    let (_, calls) = checkout.run();
-    let request = the_request(&calls);
-    assert!(
-        request.starts_with("gh token= ") && request.ends_with("--hostname c"),
-        "{calls}"
-    );
+    for (name, origin) in [
+        ("ipv6-url", "ssh://git@[::1]:2222/team/app.git"),
+        ("ipv6-scp", "[::1]:team/app.git"),
+    ] {
+        let checkout = Checkout::new(
+            name,
+            &[
+                ("origin", origin),
+                ("upstream", "https://ghe.example/team/app.git"),
+            ],
+            fixture,
+        );
+        let (_, calls) = checkout.run();
+        let request = the_request(&calls);
+        assert!(
+            request.starts_with("gh token= ") && request.contains("--hostname ghe.example"),
+            "{name}: {calls}"
+        );
+    }
+}
 
+#[test]
+fn a_local_path_is_never_a_trusted_host() {
     // A local path with a colon in it names no host to disagree with.
     let fixture = concat!(
         "// todo-",

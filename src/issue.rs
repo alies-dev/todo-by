@@ -1222,24 +1222,78 @@ fn default_repo(dir: &Path) -> Result<Repo, String> {
 /// The host of this checkout's own remotes, which is trusted with the
 /// environment tokens. Kept apart from [`default_repo`]: a foreign remote
 /// rules out bare `#N`, but says nothing against a link to the other
-/// remote's host. A foreign host is never trusted, and two remotes on
-/// different hosts trust neither, since an enterprise token belongs to one
-/// instance and nothing says which.
+/// remote's host.
 ///
-/// Agreement is decided from the hosts alone: a path GitHub's slug rules
-/// refuse only rules the remote out for `#N`, and must not let the other
-/// remote's host be trusted on its own. A hostless remote (a `file://`
-/// mirror) names no host, so it takes no part.
+/// It fails closed. A local path names no host and takes no part, and a
+/// foreign host is never trusted. Any other remote must name a host this
+/// tool can read, and all of them must name the same one: an enterprise
+/// token belongs to one instance, and a host that cannot be read (an IPv6
+/// literal) might be a different one. Agreement is decided from the hosts
+/// alone, since GitHub's slug rules only rule a remote out for `#N`.
 fn trusted_remote_host(dir: &Path) -> Option<String> {
-    let mut hosts = ["origin", "upstream"].into_iter().filter_map(|name| {
-        let url = remote_url(dir, name)?;
-        let (host, _) = split_remote(&url)?;
-        let host = normalize_host(host);
-        // `valid_host` also refuses the empty host of a `file://` remote.
-        (valid_host(&host) && foreign_host(&host).is_none()).then_some(host)
-    });
-    let host = hosts.next()?;
-    hosts.all(|other| other == host).then_some(host)
+    let mut agreed: Option<String> = None;
+    for name in ["origin", "upstream"] {
+        let Some(url) = remote_url(dir, name) else {
+            continue;
+        };
+        if is_local_path(&url) {
+            continue;
+        }
+        let host = normalize_host(split_remote(&url)?.0);
+        if !valid_host(&host) {
+            return None;
+        }
+        if foreign_host(&host).is_some() {
+            continue;
+        }
+        if agreed.as_ref().is_some_and(|agreed| *agreed != host) {
+            return None;
+        }
+        agreed = Some(host);
+    }
+    agreed
+}
+
+/// Whether git reads a remote as a local path rather than a URL or an
+/// scp-like `host:path`: a `file://` URL, anything with a `/` before its
+/// first colon or no colon at all, and, on Windows only, a drive letter.
+fn is_local_path(url: &str) -> bool {
+    if let Some((scheme, _)) = url_scheme(url) {
+        return scheme.eq_ignore_ascii_case("file");
+    }
+    let bytes = url.as_bytes();
+    let drive =
+        cfg!(windows) && bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    match url.find(':') {
+        Some(colon) => drive || url[..colon].contains('/'),
+        None => true,
+    }
+}
+
+/// The scheme of a URL-style remote and the rest after `://`. Only a real
+/// scheme counts: in `git@host://path` the `git@host` before `://` is not
+/// one, so that remote is scp-like with `//path` as its path.
+fn url_scheme(url: &str) -> Option<(&str, &str)> {
+    url.split_once("://").filter(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+    })
+}
+
+/// Splits `s` at the first `sep` outside an IPv6 literal's brackets.
+fn split_outside_brackets(s: &str, sep: char) -> Option<(&str, &str)> {
+    let mut bracketed = false;
+    for (i, c) in s.char_indices() {
+        match c {
+            '[' => bracketed = true,
+            ']' => bracketed = false,
+            _ if c == sep && !bracketed => return Some((&s[..i], &s[i + 1..])),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A git remote's URL, or None when there is no such remote.
@@ -1287,19 +1341,10 @@ pub fn parse_remote_url(url: &str) -> Option<Repo> {
 
 /// Splits a remote into its host and its path, for [`parse_remote_url`].
 fn split_remote(url: &str) -> Option<(&str, &str)> {
-    // Only a real scheme makes this a URL: `git@host://path` is scp-like,
-    // with `//path` as its path, and taking `git@host` for a scheme would
-    // read the host out of the path.
-    let (scheme, rest) = match url.split_once("://") {
-        Some((scheme, rest))
-            if scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                && scheme
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-')) =>
-        {
-            (Some(scheme), rest)
-        }
-        _ => (None, url),
+    let (scheme, rest) = match url_scheme(url) {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None if is_local_path(url) => return None,
+        None => (None, url),
     };
     // A URL's authority also ends at a query or a fragment, and may be all
     // there is: the host must still come out, so the foreign-host check
@@ -1309,18 +1354,7 @@ fn split_remote(url: &str) -> Option<(&str, &str)> {
             let rest = rest.split(['?', '#']).next()?;
             rest.split_once('/').unwrap_or((rest, ""))
         }
-        // git's own rule: scp-like syntax has no `/` before its colon, and a
-        // lone letter before it is a Windows drive. Either way it is a local
-        // path, which names no host.
-        None => match rest.split_once(':')? {
-            (authority, _)
-                if authority.contains(['/', '\\'])
-                    || (authority.len() == 1 && authority.as_bytes()[0].is_ascii_alphabetic()) =>
-            {
-                return None
-            }
-            split => split,
-        },
+        None => split_outside_brackets(rest, ':')?,
     };
     // User info belongs to the authority only: an `@` in the path read as
     // one would let a remote name any host it likes, and the remote's host
@@ -1337,7 +1371,7 @@ fn split_remote(url: &str) -> Option<(&str, &str)> {
     // protocol: `ssh://host:2222/` says nothing about the web API.
     let host = match scheme {
         Some("http" | "https") => host,
-        _ => host.split(':').next()?,
+        _ => split_outside_brackets(host, ':').map_or(host, |(host, _)| host),
     };
     Some((host, path))
 }
@@ -1741,14 +1775,31 @@ mod tests {
             );
         }
         // Local paths, by git's own rule: scp-like syntax has no `/` before
-        // its colon, and a lone letter before it is a Windows drive.
-        for path in [
-            "C:/mirror/app",
-            r"C:\mirror\app",
-            "/srv/git:mirror/app.git",
-            "./a:b/app.git",
-        ] {
+        // its colon.
+        for path in ["/srv/git:mirror/app.git", "./a:b/app.git"] {
             assert_eq!(split_remote(path), None, "{path}");
+        }
+        // A lone letter before the colon is a drive on Windows only; git
+        // elsewhere reads it as an scp-like host.
+        for (remote, path) in [
+            ("C:/mirror/app", "/mirror/app"),
+            ("g:team/app.git", "team/app.git"),
+        ] {
+            let expected = (!cfg!(windows)).then(|| (&remote[..1], path));
+            assert_eq!(split_remote(remote), expected, "{remote}");
+        }
+        // An IPv6 literal's colons are not separators.
+        for (remote, host) in [
+            ("ssh://git@[::1]:2222/team/app.git", "[::1]"),
+            ("[::1]:team/app.git", "[::1]"),
+            ("git@[::1]:team/app.git", "[::1]"),
+            ("https://[::1]:8443/team/app.git", "[::1]:8443"),
+        ] {
+            assert_eq!(
+                split_remote(remote),
+                Some((host, "team/app.git")),
+                "{remote}"
+            );
         }
     }
 
