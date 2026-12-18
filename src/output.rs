@@ -24,6 +24,9 @@ pub struct RenderOpts {
     /// version candidate; None when it didn't (in which case no finding
     /// needs it: VersionReached can't exist without a resolved version).
     pub current_version: Option<String>,
+    /// `--all`: the Json summary gains a `tags` count. Text needs no flag,
+    /// since tags only exist to count when it is set.
+    pub all: bool,
 }
 
 const RED: &str = "\x1b[31m";
@@ -44,7 +47,7 @@ pub fn render(w: &mut dyn Write, findings: &[Finding], opts: &RenderOpts) -> io:
     }
     match opts.format {
         Format::Text | Format::Github => {}
-        Format::Json => writeln!(w, "{}", summary_json(findings))?,
+        Format::Json => writeln!(w, "{}", summary_json(findings, opts.all))?,
     }
     Ok(())
 }
@@ -72,12 +75,28 @@ fn render_finding(f: &Finding, opts: &RenderOpts) -> String {
     match opts.format {
         Format::Text => render_text(f, opts),
         Format::Github => render_github(f, opts.today, opts.current_version.as_deref()),
+        Format::Json if is_tag(&f.kind) => {
+            render_json_tag(f, opts.today, opts.current_version.as_deref())
+        }
         Format::Json => render_json_finding(f, opts.today, opts.current_version.as_deref()),
     }
 }
 
+/// A tag that has not fired, listed only under `--all`. It is not a
+/// finding: no severity, and it never counts toward the exit code.
+fn is_tag(kind: &Kind) -> bool {
+    matches!(
+        kind,
+        Kind::DatePending { .. }
+            | Kind::VersionPending { .. }
+            | Kind::IssueOpen { .. }
+            | Kind::IssuePending { .. }
+    )
+}
+
 /// Days from `today` to `deadline`. Callers only pass pairs where this is
-/// non-negative (Overdue: deadline <= today; DueSoon: deadline > today).
+/// non-negative (Overdue: deadline <= today; DueSoon and DatePending:
+/// deadline > today).
 fn days_between(from: Date, to: Date) -> i64 {
     to.to_days_since_epoch() - from.to_days_since_epoch()
 }
@@ -172,16 +191,20 @@ fn trigger(kind: &Kind) -> &str {
         Kind::Overdue { written, .. }
         | Kind::DueSoon { written, .. }
         | Kind::InvalidDate { written }
+        | Kind::DatePending { written, .. }
         | Kind::VersionPending { written, .. }
         | Kind::VersionReached { written }
         | Kind::InvalidTrigger { written }
         | Kind::IssuePending { written, .. }
+        | Kind::IssueOpen { written }
         | Kind::IssueClosed { written, .. }
         | Kind::IssueError { written, .. } => written,
     }
 }
 
-/// Why a finding fired, the phrase every format leads with.
+/// Why a finding fired, or for a tag why it has not, the phrase every
+/// format leads with. Tag phrases never start with `due in`, which belongs
+/// to the DueSoon warning.
 fn reason(kind: &Kind, today: Date, current_version: Option<&str>) -> String {
     match kind {
         Kind::Overdue { written, .. } => format!("overdue since {written}"),
@@ -202,9 +225,16 @@ fn reason(kind: &Kind, today: Date, current_version: Option<&str>) -> String {
             url,
         } => issue_closed_phrase(written, state, url),
         Kind::IssueError { written, detail } => issue_error_phrase(written, detail),
-        Kind::VersionPending { .. } | Kind::IssuePending { .. } => {
-            unreachable!("resolved or dropped in main")
+        Kind::DatePending { deadline, .. } => {
+            let n = days_between(today, *deadline);
+            format!("pending until {deadline} (in {})", plural_days(n))
         }
+        Kind::VersionPending { written, .. } => match current_version {
+            Some(current) => format!("pending until {written} (current {current})"),
+            None => format!("pending, current version unknown ({written})"),
+        },
+        Kind::IssueOpen { written } => format!("{written} is open"),
+        Kind::IssuePending { written, .. } => format!("{written} not checked"),
     }
 }
 
@@ -220,7 +250,7 @@ fn text_body(phrase: &str, message: &str) -> String {
 
 fn render_text(f: &Finding, opts: &RenderOpts) -> String {
     let phrase = reason(&f.kind, opts.today, opts.current_version.as_deref());
-    let phrase = if opts.color {
+    let phrase = if opts.color && !is_tag(&f.kind) {
         let color = if severity(&f.kind) == "warning" {
             YELLOW
         } else {
@@ -237,6 +267,7 @@ fn render_text(f: &Finding, opts: &RenderOpts) -> String {
 /// so the message carries the whole text line: without it the log reads
 /// as a bare tag message with no location or reason.
 fn render_github(f: &Finding, today: Date, current_version: Option<&str>) -> String {
+    debug_assert!(!is_tag(&f.kind), "main refuses --all with github");
     let path = github_path(&f.file);
     let text = text_body(&reason(&f.kind, today, current_version), &f.message);
     // The runner splits `file==x` on `=` and drops the empty piece,
@@ -326,9 +357,10 @@ fn render_json_finding(f: &Finding, today: Date, current_version: Option<&str>) 
                 escape_json(detail)
             ),
         ),
-        Kind::VersionPending { .. } | Kind::IssuePending { .. } => {
-            unreachable!("resolved or dropped in main")
-        }
+        Kind::DatePending { .. }
+        | Kind::VersionPending { .. }
+        | Kind::IssueOpen { .. }
+        | Kind::IssuePending { .. } => unreachable!("tags render via render_json_tag"),
     };
     let text = text_body(&reason(&f.kind, today, current_version), &f.message);
     format!(
@@ -343,33 +375,85 @@ fn render_json_finding(f: &Finding, today: Date, current_version: Option<&str>) 
     )
 }
 
+/// A finding record's layout without `severity`, and with `status` after
+/// `kind`, which names the trigger form rather than an outcome.
+fn render_json_tag(f: &Finding, today: Date, current_version: Option<&str>) -> String {
+    let written = escape_json(trigger(&f.kind));
+    let (kind, status, fields) = match &f.kind {
+        Kind::DatePending { deadline, .. } => (
+            "date",
+            "pending",
+            format!(
+                "\"date\":\"{written}\",\"deadline\":\"{deadline}\",\"days_until_due\":{}",
+                days_between(today, *deadline)
+            ),
+        ),
+        Kind::VersionPending { .. } => {
+            let (status, current) = match current_version {
+                Some(v) => ("pending", format!("\"{}\"", escape_json(v))),
+                None => ("unchecked", "null".to_string()),
+            };
+            (
+                "version",
+                status,
+                format!("\"constraint\":\"{written}\",\"current_version\":{current}"),
+            )
+        }
+        Kind::IssueOpen { .. } => ("issue", "open", format!("\"reference\":\"{written}\"")),
+        Kind::IssuePending { .. } => ("issue", "unchecked", format!("\"reference\":\"{written}\"")),
+        _ => unreachable!("findings render via render_json_finding"),
+    };
+    let text = text_body(&reason(&f.kind, today, current_version), &f.message);
+    format!(
+        "{{\"type\":\"tag\",\"kind\":\"{kind}\",\"status\":\"{status}\",\"path\":\"{}\",\
+         \"line\":{},{fields},\"message\":\"{}\",\"trigger\":\"{written}\",\"text\":\"{}\"}}",
+        escape_json(&f.file),
+        f.line,
+        escape_json(&f.message),
+        escape_json(&text)
+    )
+}
+
 /// Splits findings into error-level and warning-level counts per
-/// `severity`; also drives the exit code in main. The pending kinds never
-/// reach here: main.rs resolves each one or drops it before rendering.
+/// `severity`; also drives the exit code in main. Tags count as neither,
+/// so `--all` can never change the exit code.
 pub fn counts(findings: &[Finding]) -> (usize, usize) {
-    let warnings = findings
-        .iter()
-        .filter(|f| severity(&f.kind) == "warning")
-        .count();
-    (findings.len() - warnings, warnings)
+    let (mut errors, mut warnings) = (0, 0);
+    for f in findings.iter().filter(|f| !is_tag(&f.kind)) {
+        if severity(&f.kind) == "warning" {
+            warnings += 1;
+        } else {
+            errors += 1;
+        }
+    }
+    (errors, warnings)
 }
 
 fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
+/// Only the non-zero counts, so a run with nothing but tags never says
+/// "0 warnings". Callers guarantee at least one is non-zero.
 fn summary_text(findings: &[Finding]) -> String {
     let (errors, warnings) = counts(findings);
-    match (errors, warnings) {
-        (0, w) => plural(w, "warning"),
-        (e, 0) => plural(e, "finding"),
-        (e, w) => format!("{}, {}", plural(e, "finding"), plural(w, "warning")),
-    }
+    let tags = findings.len() - errors - warnings;
+    [(errors, "finding"), (warnings, "warning"), (tags, "tag")]
+        .into_iter()
+        .filter(|&(n, _)| n > 0)
+        .map(|(n, word)| plural(n, word))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
-fn summary_json(findings: &[Finding]) -> String {
+fn summary_json(findings: &[Finding], all: bool) -> String {
     let (errors, warnings) = counts(findings);
-    format!("{{\"type\":\"summary\",\"findings\":{errors},\"warnings\":{warnings}}}")
+    let tags = if all {
+        format!(",\"tags\":{}", findings.len() - errors - warnings)
+    } else {
+        String::new()
+    };
+    format!("{{\"type\":\"summary\",\"findings\":{errors},\"warnings\":{warnings}{tags}}}")
 }
 
 // Workflow-command escaping:
@@ -499,6 +583,7 @@ mod tests {
             color,
             today: date("2000-01-05"),
             current_version: None,
+            all: false,
         }
     }
 
@@ -511,7 +596,121 @@ mod tests {
             color: false,
             today: date("2000-01-05"),
             current_version: Some(current_version.to_string()),
+            all: false,
         }
+    }
+
+    fn tag(line: usize, kind: Kind) -> Finding {
+        Finding {
+            file: "src/lib.rs".to_string(),
+            line,
+            kind,
+            message: "plan it".to_string(),
+        }
+    }
+
+    fn date_tag() -> Finding {
+        tag(
+            40,
+            Kind::DatePending {
+                written: "2000-03".to_string(),
+                deadline: date("2000-03-31"),
+            },
+        )
+    }
+
+    fn version_tag() -> Finding {
+        tag(
+            41,
+            Kind::VersionPending {
+                written: ">=v9.0".to_string(),
+                constraint: crate::version::Constraint::parse(">=v9.0").unwrap(),
+            },
+        )
+    }
+
+    fn issue_open_tag() -> Finding {
+        tag(
+            42,
+            Kind::IssueOpen {
+                written: "#12".to_string(),
+            },
+        )
+    }
+
+    fn issue_unchecked_tag() -> Finding {
+        tag(
+            43,
+            Kind::IssuePending {
+                written: "#12".to_string(),
+                reference: crate::issue::Reference::parse("#12").unwrap(),
+            },
+        )
+    }
+
+    fn one_of_each_tag() -> Vec<Finding> {
+        vec![
+            date_tag(),
+            version_tag(),
+            issue_open_tag(),
+            issue_unchecked_tag(),
+        ]
+    }
+
+    // The text line of every tag follows from `json_tag_shapes` and
+    // `json_text_is_the_text_line_after_its_location`; color is text-only.
+    #[test]
+    fn tags_get_no_severity_color() {
+        assert_eq!(
+            render_finding(&version_tag(), &opts(Format::Text, true)),
+            "src/lib.rs:41: pending, current version unknown (>=v9.0): plan it",
+            "a tag is not a finding, so it gets no severity color"
+        );
+    }
+
+    #[test]
+    fn json_tag_shapes() {
+        let o = opts_with_version(Format::Json, "1.0");
+        assert_eq!(
+            render_finding(&date_tag(), &o),
+            "{\"type\":\"tag\",\"kind\":\"date\",\"status\":\"pending\",\"path\":\"src/lib.rs\",\"line\":40,\"date\":\"2000-03\",\"deadline\":\"2000-03-31\",\"days_until_due\":86,\"message\":\"plan it\",\"trigger\":\"2000-03\",\"text\":\"pending until 2000-03-31 (in 86 days): plan it\"}"
+        );
+        assert_eq!(
+            render_finding(&version_tag(), &o),
+            "{\"type\":\"tag\",\"kind\":\"version\",\"status\":\"pending\",\"path\":\"src/lib.rs\",\"line\":41,\"constraint\":\">=v9.0\",\"current_version\":\"1.0\",\"message\":\"plan it\",\"trigger\":\">=v9.0\",\"text\":\"pending until >=v9.0 (current 1.0): plan it\"}"
+        );
+        assert_eq!(
+            render_finding(&version_tag(), &opts(Format::Json, false)),
+            "{\"type\":\"tag\",\"kind\":\"version\",\"status\":\"unchecked\",\"path\":\"src/lib.rs\",\"line\":41,\"constraint\":\">=v9.0\",\"current_version\":null,\"message\":\"plan it\",\"trigger\":\">=v9.0\",\"text\":\"pending, current version unknown (>=v9.0): plan it\"}"
+        );
+        assert_eq!(
+            render_finding(&issue_open_tag(), &o),
+            "{\"type\":\"tag\",\"kind\":\"issue\",\"status\":\"open\",\"path\":\"src/lib.rs\",\"line\":42,\"reference\":\"#12\",\"message\":\"plan it\",\"trigger\":\"#12\",\"text\":\"#12 is open: plan it\"}"
+        );
+        assert_eq!(
+            render_finding(&issue_unchecked_tag(), &o),
+            "{\"type\":\"tag\",\"kind\":\"issue\",\"status\":\"unchecked\",\"path\":\"src/lib.rs\",\"line\":43,\"reference\":\"#12\",\"message\":\"plan it\",\"trigger\":\"#12\",\"text\":\"#12 not checked: plan it\"}"
+        );
+    }
+
+    #[test]
+    fn tags_never_count_as_findings_or_warnings() {
+        let mut findings = one_of_each_tag();
+        assert_eq!(counts(&findings), (0, 0));
+        assert_eq!(summary_text(&findings), "4 tags");
+        assert_eq!(
+            summary_json(&findings, true),
+            "{\"type\":\"summary\",\"findings\":0,\"warnings\":0,\"tags\":4}"
+        );
+        findings.push(overdue());
+        findings.push(due_soon());
+        assert_eq!(counts(&findings), (1, 1));
+        assert_eq!(summary_text(&findings), "1 finding, 1 warning, 4 tags");
+        assert_eq!(summary_text(&[date_tag()]), "1 tag");
+        assert_eq!(
+            summary_json(&[overdue()], true),
+            "{\"type\":\"summary\",\"findings\":1,\"warnings\":0,\"tags\":0}"
+        );
     }
 
     #[test]
@@ -822,7 +1021,7 @@ mod tests {
     #[test]
     fn json_text_is_the_text_line_after_its_location() {
         for message in ["drop \"it\"", ""] {
-            for mut f in one_of_each_kind() {
+            for mut f in one_of_each_kind().into_iter().chain(one_of_each_tag()) {
                 f.message = message.to_string();
                 let line = render_finding(&f, &opts_with_version(Format::Text, "2.1.0"));
                 let json = render_finding(&f, &opts_with_version(Format::Json, "2.1.0"));
@@ -882,19 +1081,22 @@ mod tests {
     #[test]
     fn json_summary_counts_errors_and_warnings_separately() {
         assert_eq!(
-            summary_json(&[overdue(), invalid(), due_soon()]),
+            summary_json(&[overdue(), invalid(), due_soon()], false),
             "{\"type\":\"summary\",\"findings\":2,\"warnings\":1}"
         );
         assert_eq!(
-            summary_json(&[
-                version_reached(),
-                unsupported_comparator_finding(),
-                due_soon()
-            ]),
+            summary_json(
+                &[
+                    version_reached(),
+                    unsupported_comparator_finding(),
+                    due_soon()
+                ],
+                false
+            ),
             "{\"type\":\"summary\",\"findings\":2,\"warnings\":1}"
         );
         assert_eq!(
-            summary_json(&[]),
+            summary_json(&[], false),
             "{\"type\":\"summary\",\"findings\":0,\"warnings\":0}"
         );
     }
@@ -940,6 +1142,7 @@ mod tests {
             color: false,
             today: Date::new(2026, 8, 26).unwrap(),
             current_version: None,
+            all: false,
         };
         let f = issue_finding(closed("#9", "closed"));
         assert_eq!(
@@ -984,6 +1187,7 @@ mod tests {
             color: false,
             today: Date::new(2026, 8, 26).unwrap(),
             current_version: None,
+            all: false,
         };
         // A bare answer from the API says nothing about which reference it
         // belongs to, so the reference is prefixed.
