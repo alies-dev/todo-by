@@ -37,17 +37,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Full history, not just the default shallow clone: as soon as any
-          # scanned file carries a version tag, the self-scan below resolves
-          # the current version with `git describe --tags --abbrev=0`, which
-          # needs a reachable tag that a depth-1 clone doesn't have. Cheap
-          # insurance, and it fails the whole job when it's missing.
-          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo test --locked
-      # Self-scan: the repo must not contain expired todo-by tags.
-      - run: cargo run --locked --quiet -- --format github
+      # Self-scan: the repo must not contain expired todo-by tags. The current
+      # version comes from Cargo.toml, not the last git tag: a release PR bumps
+      # Cargo.toml first, so a trigger aimed at the release being cut fails
+      # that PR instead of shipping silently (tag pushes don't run CI).
+      - name: Self-scan
+        shell: bash
+        run: |
+          pkgid="$(cargo pkgid)"
+          cargo run --locked --quiet -- --format github --current-version "${pkgid##*[#@]}"
 
   msrv:
     runs-on: ubuntu-latest
