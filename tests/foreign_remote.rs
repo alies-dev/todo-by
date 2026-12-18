@@ -251,6 +251,35 @@ fn remotes_on_two_enterprise_hosts_trust_neither() {
 }
 
 #[test]
+fn a_hostless_remote_does_not_cost_the_other_its_trust() {
+    // A `file://` mirror names no host, so it cannot disagree with one.
+    let fixture = concat!(
+        "// todo-",
+        "by https://ghe.example/team/app/issues/5 own host\n",
+    );
+    for (name, origin, upstream) in [
+        (
+            "file-upstream",
+            "https://ghe.example/team/app.git",
+            "file:///tmp/mirror.git",
+        ),
+        (
+            "file-origin",
+            "file:///tmp/mirror.git",
+            "https://ghe.example/team/app.git",
+        ),
+    ] {
+        let checkout = Checkout::new(name, &[("origin", origin), ("upstream", upstream)], fixture);
+        let (_, calls) = checkout.run();
+        let request = the_request(&calls);
+        assert!(
+            request.starts_with("gh token=set ") && request.contains("--hostname ghe.example"),
+            "{name}: {calls}"
+        );
+    }
+}
+
+#[test]
 fn a_foreign_upstream_does_not_cost_the_origin_its_trust() {
     // The foreign upstream rules out bare `#N`, but the origin's host is
     // still this checkout's own, so a link to it keeps the token.

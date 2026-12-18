@@ -22,7 +22,7 @@ A tag can fire once a GitHub issue or pull request closes.
 | `https://github.com/o/r/pulls/5` | rejected, quoting the `/pull/5` URL to write instead; only right after owner/repo, since anywhere else `pulls` is a directory |
 | `.../-/r/issues/5` | rejected: no GitHub owner or repository is named `-` |
 
-Two exceptions keep these rules from catching GitHub's own links, on any host but the three named above. A valid GitHub reference ending the path wins, since a GitHub Enterprise subpath may itself contain `-/issues/12`. And a route behind a `blob`, `tree` or `raw` segment that follows owner/repo and a ref is a file path, so it stays prose. On github.com, which has no subpath, only `owner/repo/issues/N` and `owner/repo/pull/N` are references.
+Two exceptions keep these rules from catching GitHub's own links, on any host but the three named above. A valid GitHub reference ending the path wins, since a GitHub Enterprise subpath may itself contain `-/issues/12`. And a route inside a file path, `owner/repo/{blob,tree,raw}/<ref>/…`, stays prose. On github.com, which has no subpath, only `owner/repo/issues/N` and `owner/repo/pull/N` are references.
 
 ## The marker
 

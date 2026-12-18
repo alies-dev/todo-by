@@ -1230,12 +1230,13 @@ fn default_repo(dir: &Path) -> Result<Repo, String> {
 ///
 /// Agreement is decided from the hosts alone: a path GitHub's slug rules
 /// refuse only rules the remote out for `#N`, and must not let the other
-/// remote's host be trusted on its own.
+/// remote's host be trusted on its own. A hostless remote (a `file://`
+/// mirror) names no host, so it takes no part.
 fn trusted_remote_host(dir: &Path) -> Option<String> {
     let mut hosts = ["origin", "upstream"].into_iter().filter_map(|name| {
         let url = remote_url(dir, name)?;
         let (host, _) = split_remote(&url)?;
-        foreign_host(host).is_none().then(|| normalize_host(host))
+        (!host.is_empty() && foreign_host(host).is_none()).then(|| normalize_host(host))
     });
     let host = hosts.next()?;
     hosts.all(|other| other == host).then_some(host)
