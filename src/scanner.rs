@@ -400,11 +400,12 @@ fn parse_issue_span(bytes: &[u8], start: usize) -> Option<usize> {
     // link is common (this repository's own Homebrew formula documents
     // `brew tap alies-dev/todo-by https://github.com/alies-dev/todo-by`),
     // so a URL commits only when it is genuinely an issue or pull-request
-    // URL, and anything else stays prose. The `#` form keeps the opposite
-    // rule and reports its typos, because there the marker already said a
-    // trigger was intended.
+    // URL (GitHub's, or another tracker's, which is then reported as
+    // unsupported), and anything else stays prose. The `#` form keeps the
+    // opposite rule and reports its typos, because there the marker already
+    // said a trigger was intended.
     let span = std::str::from_utf8(&bytes[start..end]).ok()?;
-    crate::issue::Reference::parse(span).map(|_| end)
+    crate::issue::is_tracker_url(span).then_some(end)
 }
 
 /// Returns the end of a reference written in a spelling this tool does not
@@ -643,7 +644,9 @@ fn classify(written: &str, ctx: &ScanCtx) -> Option<Kind> {
     // starts with `#` or a URL scheme. Resolving one needs the network, so
     // like a version constraint it becomes a pending candidate for main.rs.
     if bytes[0] == b'#'
-        || written.starts_with("http")
+        || bytes
+            .get(..4)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"http"))
         || crate::issue::looks_like_reference(written)
     {
         return Some(match crate::issue::Reference::parse(written) {
@@ -1837,8 +1840,42 @@ mod tests {
             format!("// {TAG} https://github.com/o/r"),
             format!("// {TAG} https://example.com/"),
             format!("// {TAG} https://github.com/o/r/commits/1"),
+            format!("// {TAG} https://git.acme.corp/scm/team/app/blob/main/pulls/5"),
+            format!("// {TAG} https://github.com/acme/app/blob/main/-/issues/5/README.md"),
         ] {
             assert_eq!(match_line(&line, &todo_by()), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_foreign_tracker_url_is_reported_not_resolved() {
+        // These shapes say which tracker they belong to, so unlike an
+        // arbitrary link they are a trigger nobody can check: reported,
+        // never pending, so they never reach the network.
+        for url in [
+            "https://gitlab.com/grp/proj/-/issues/5",
+            "https://gitlab.com/grp/proj/-/merge_requests/5",
+            "https://gitlab.com/grp/proj/-/work_items/5",
+            "https://acme.atlassian.net/browse/PROJ-12",
+            "https://codeberg.org/o/r/pulls/5",
+            "https://bitbucket.org/o/r/pull-requests/5",
+            "https://gitlab.com/grp/proj/-/merge_requests/5/diffs",
+            "https://gitlab.com/o/r/issues/5",
+            "https://codeberg.org:8443/o/r/issues/5",
+            "https://bitbucket.org/o/r/pull-requests/5/diff",
+            "HTTPS://gitlab.com/o/r/issues/5",
+            "https://gitlab.com/grp/proj/-/issues/10000000",
+        ] {
+            let line = format!("// {TAG} {url}. drop the shim");
+            let (written, message) = match_line(&line, &todo_by()).expect("matched");
+            assert_eq!(written, url);
+            assert_eq!(message, "drop the shim");
+            match issue_kind(&line) {
+                Kind::IssueError { detail, .. } => {
+                    assert!(detail.contains("not supported"), "{url}: {detail}")
+                }
+                _ => panic!("expected an error finding for {url}"),
+            }
         }
     }
 
@@ -1848,10 +1885,18 @@ mod tests {
             issue_kind(&format!("// {TAG} #123 msg")),
             Kind::IssuePending { ref written, .. } if written == "#123"
         ));
-        assert!(matches!(
-            issue_kind(&format!("// {TAG} https://github.com/o/r/issues/7 msg")),
-            Kind::IssuePending { .. }
-        ));
+        for url in [
+            "https://github.com/o/r/issues/7",
+            "HTTPS://github.com/o/r/issues/7",
+        ] {
+            assert!(
+                matches!(
+                    issue_kind(&format!("// {TAG} {url} msg")),
+                    Kind::IssuePending { .. }
+                ),
+                "{url}"
+            );
+        }
     }
 
     #[test]
