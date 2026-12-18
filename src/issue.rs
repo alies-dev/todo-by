@@ -182,24 +182,26 @@ impl Reference {
             });
         }
         let (host, segments) = split_url(written)?;
+        let host = normalize_host(host);
         // Leading segments are allowed so a GitHub Enterprise instance
         // served from a subpath parses here the same way `build_repo`
-        // already accepts it from a git remote.
+        // already accepts it from a git remote. github.com has no subpath,
+        // so there a longer path is a file (`blob/main/issues/5`).
         let [.., owner, name, kind, number] = segments[..] else {
             return None;
         };
+        if host == "github.com" && segments.len() != 4 {
+            return None;
+        }
         // `-` is GitLab's separator between a project path and its routes,
         // and no GitHub login or repository is named `-`; a known foreign
         // host is not GitHub whatever its path looks like.
-        let not_github = owner == "-" || name == "-" || foreign_host(host).is_some();
-        if !matches!(kind, "issues" | "pull") || !valid_host(host) || not_github {
+        let not_github = owner == "-" || name == "-" || foreign_host(&host).is_some();
+        if !matches!(kind, "issues" | "pull") || !valid_host(&host) || not_github {
             return None;
         }
         Some(Reference {
-            repo: Some(Repo::parse_slug(
-                &format!("{owner}/{name}"),
-                &normalize_host(host),
-            )?),
+            repo: Some(Repo::parse_slug(&format!("{owner}/{name}"), &host)?),
             number: parse_number(number)?,
         })
     }
@@ -252,9 +254,13 @@ fn unusable_url(url: &str) -> Option<String> {
     // about another tracker's numbers.
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     // Browsing a repository's files can spell any route at all, so on a
-    // host that may be GitHub a route behind `blob`, `tree` or `raw` is a
-    // path, not a link to an item.
-    let browsing = |before: &[&str]| before.iter().any(|s| matches!(*s, "blob" | "tree" | "raw"));
+    // host that may be GitHub a route at `at` is a path, not a link to an
+    // item, when `blob`, `tree` or `raw` comes before it with a ref in
+    // between. Only after an owner and a repository: either may itself be
+    // named `tree`.
+    let browsing = |at: usize| {
+        (2..at.saturating_sub(1)).any(|i| matches!(segments[i], "blob" | "tree" | "raw"))
+    };
     let github = normalize_host(host) == "github.com";
     let foreign = foreign_host(host);
     // `-` immediately followed by a route and a number is GitLab's, since
@@ -266,7 +272,7 @@ fn unusable_url(url: &str) -> Option<String> {
         .enumerate()
         .find_map(|(at, w)| match w {
             ["-", kind @ ("issues" | "merge_requests" | "work_items"), number]
-                if digits(number) && (foreign.is_some() || !browsing(&segments[..at])) =>
+                if digits(number) && (foreign.is_some() || !browsing(at)) =>
             {
                 item(kind)
             }
@@ -299,7 +305,7 @@ fn unusable_url(url: &str) -> Option<String> {
     // most one page after the number (`/files`, `/overview`).
     let forge_pull = [2, 3].into_iter().find_map(|from_end| {
         let at = segments.len().checked_sub(from_end).filter(|&at| at >= 2)?;
-        if github || browsing(&segments[..at]) || !digits(segments[at + 1]) {
+        if github || browsing(at) || !digits(segments[at + 1]) {
             return None;
         }
         match segments[at] {
@@ -319,7 +325,7 @@ fn unusable_url(url: &str) -> Option<String> {
              https://github.com/{owner}/{name}/pull/{})",
             parse_number(number)?
         )),
-        [.., "browse", key] if !github => key
+        [.., "browse", key] if !github && !browsing(segments.len() - 2) => key
             .rsplit_once('-')
             .filter(|(project, number)| {
                 project.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -330,8 +336,8 @@ fn unusable_url(url: &str) -> Option<String> {
             })
             .and_then(|_| unsupported("Jira", "issues")),
         // No GitHub login or repository is named `-`.
-        [ref before @ .., owner, name, "issues" | "pull", number]
-            if (owner == "-" || name == "-") && digits(number) && !browsing(before) =>
+        [.., owner, name, "issues" | "pull", number]
+            if (owner == "-" || name == "-") && digits(number) && !browsing(segments.len() - 2) =>
         {
             Some(format!(
                 "invalid issue URL {url:?} (\"-\" is not a GitHub owner or repository)"
@@ -1221,20 +1227,22 @@ fn default_repo(dir: &Path) -> Result<Repo, String> {
 /// remote's host. A foreign host is never trusted, and two remotes on
 /// different hosts trust neither, since an enterprise token belongs to one
 /// instance and nothing says which.
+///
+/// Agreement is decided from the hosts alone: a path GitHub's slug rules
+/// refuse only rules the remote out for `#N`, and must not let the other
+/// remote's host be trusted on its own.
 fn trusted_remote_host(dir: &Path) -> Option<String> {
-    let mut hosts = ["origin", "upstream"]
-        .into_iter()
-        .filter_map(|name| remote_repo(dir, name)?.ok())
-        .map(|repo| repo.host);
+    let mut hosts = ["origin", "upstream"].into_iter().filter_map(|name| {
+        let url = remote_url(dir, name)?;
+        let (host, _) = split_remote(&url)?;
+        foreign_host(host).is_none().then(|| normalize_host(host))
+    });
     let host = hosts.next()?;
     hosts.all(|other| other == host).then_some(host)
 }
 
-/// A git remote as `#N` sees it: `Err(host)` when it is on one of
-/// [`FOREIGN_HOSTS`]. That is decided from the host alone, before GitHub's
-/// slug rules run, since a GitLab group like `team_ops` would otherwise
-/// drop the remote and let another one answer.
-fn remote_repo(dir: &Path, name: &str) -> Option<Result<Repo, String>> {
+/// A git remote's URL, or None when there is no such remote.
+fn remote_url(dir: &Path, name: &str) -> Option<String> {
     let output = Command::new("git")
         .args(["remote", "get-url", name])
         .current_dir(dir)
@@ -1244,13 +1252,20 @@ fn remote_repo(dir: &Path, name: &str) -> Option<Result<Repo, String>> {
     if !output.status.success() {
         return None;
     }
-    let url = String::from_utf8_lossy(&output.stdout);
-    let url = url.trim();
-    let (host, _) = split_remote(url)?;
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// A git remote as `#N` sees it: `Err(host)` when it is on one of
+/// [`FOREIGN_HOSTS`]. That is decided from the host alone, before GitHub's
+/// slug rules run, since a GitLab group like `team_ops` would otherwise
+/// drop the remote and let another one answer.
+fn remote_repo(dir: &Path, name: &str) -> Option<Result<Repo, String>> {
+    let url = remote_url(dir, name)?;
+    let (host, _) = split_remote(&url)?;
     if foreign_host(host).is_some() {
         return Some(Err(normalize_host(host)));
     }
-    parse_remote_url(url).map(Ok)
+    parse_remote_url(&url).map(Ok)
 }
 
 /// Parses the remote spellings git produces: `scheme://[user@]host[:port]/
@@ -1659,9 +1674,29 @@ mod tests {
             "https://github.com/acme/app/blob/main/-/issues/5/README.md",
             "https://github.com/acme/app/blob/main/-/issues/5",
             "https://github.com/acme/app/-/issues/5/x",
+            "https://ghe.example/o/r/blob/main/browse/PROJ-10000000",
+            // github.com has no subpath, so this is not `blob/main#5`.
+            "https://github.com/acme/app/blob/main/issues/5",
+            "HTTPS://github.com/acme/app/blob/main/issues/5",
         ] {
             assert_eq!(Reference::parse(url), None, "{url}");
             assert_eq!(unusable_url(url), None, "{url}");
+        }
+        // An owner or repository may itself be named like a browsing route:
+        // it only counts after owner/repo, with a ref behind it.
+        for (url, tracker) in [
+            (
+                "https://forge.example/team/raw/pulls/5",
+                "Gitea and Forgejo pull requests",
+            ),
+            (
+                "https://gitlab.example/team/tree/-/merge_requests/5",
+                "GitLab merge requests",
+            ),
+            ("https://ghe.example/blob/r/browse/PROJ-1", "Jira issues"),
+        ] {
+            let help = unusable_url(url).unwrap_or_default();
+            assert!(help.starts_with(tracker), "{url}: {help}");
         }
     }
 

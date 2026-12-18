@@ -7,14 +7,15 @@
 //! this checkout trusts. So fake ones go first on PATH and record every
 //! call, and git runs with no system or global config, so an `insteadOf`
 //! alias cannot reroute a remote.
+//!
+//! Unix only: the fakes are shell scripts, and without them a run that
+//! does reach a transport would call the real gh.
+#![cfg(unix)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-
-/// Whether the fake transports can run here. They are shell scripts, so
-/// elsewhere only the findings and the exit code are checked.
-const SPY: bool = cfg!(unix);
 
 /// Where the fakes append their calls. Outside the `TODO_BY_` prefix, which
 /// [`isolated`] strips.
@@ -57,9 +58,7 @@ fn isolated(cmd: &mut Command, global_config: &Path) {
 
 /// Fake `gh` and `curl`, each appending one line per call: its name,
 /// whether it was handed the enterprise token, and its arguments.
-#[cfg(unix)]
 fn fake_transports(bin: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     for name in ["gh", "curl"] {
         let script = bin.join(name);
         let body = format!(
@@ -70,8 +69,12 @@ fn fake_transports(bin: &Path) {
     }
 }
 
-#[cfg(not(unix))]
-fn fake_transports(_bin: &Path) {}
+/// The GraphQL requests the fakes recorded: exactly one is expected.
+fn the_request(calls: &str) -> &str {
+    let requests: Vec<&str> = calls.lines().filter(|l| l.contains("graphql")).collect();
+    assert_eq!(requests.len(), 1, "{calls}");
+    requests[0]
+}
 
 /// A checkout with the given remotes and `fixture`, and an environment
 /// whose PATH finds the fakes first.
@@ -130,9 +133,6 @@ impl Checkout {
     /// afterwards means nothing was called rather than that a real gh
     /// shadowed the fake or the log could not be written.
     fn prove_the_spy_works(&self) {
-        if !SPY {
-            return;
-        }
         for name in ["gh", "curl"] {
             let mut cmd = Command::new(name);
             cmd.arg("--probe")
@@ -157,11 +157,7 @@ impl Checkout {
             .env(LOG_VAR, &self.log);
         isolated(&mut todo_by, &self.global_config);
         let out = todo_by.output().expect("run todo-by");
-        let calls = if SPY {
-            fs::read_to_string(&self.log).expect("read the log")
-        } else {
-            String::new()
-        };
+        let calls = fs::read_to_string(&self.log).expect("read the log");
         (out, calls)
     }
 }
@@ -224,27 +220,32 @@ fn a_foreign_remote_never_reaches_a_transport() {
 #[test]
 fn remotes_on_two_enterprise_hosts_trust_neither() {
     // An enterprise token belongs to one instance, and nothing says which
-    // of the two it is.
+    // of the two it is. The hosts disagree whatever the paths say, so an
+    // origin GitHub's slug rules would refuse still counts.
     let fixture = concat!(
         "// todo-",
         "by https://ghe-b.example/team/app/issues/5 the other host\n",
     );
-    let checkout = Checkout::new(
-        "two-hosts",
-        &[
-            ("origin", "https://ghe-a.corp/team/app.git"),
-            ("upstream", "https://ghe-b.example/team/app.git"),
-        ],
-        fixture,
-    );
-    let (_, calls) = checkout.run();
-    if SPY {
-        let requests: Vec<&str> = calls.lines().filter(|l| l.contains("graphql")).collect();
-        assert_eq!(requests.len(), 1, "{calls}");
+    for (name, origin) in [
+        ("two-hosts", "https://ghe-a.corp/team/app.git"),
+        (
+            "two-hosts-invalid-slug",
+            "https://ghe-a.corp/team_ops/app.git",
+        ),
+    ] {
+        let checkout = Checkout::new(
+            name,
+            &[
+                ("origin", origin),
+                ("upstream", "https://ghe-b.example/team/app.git"),
+            ],
+            fixture,
+        );
+        let (_, calls) = checkout.run();
+        let request = the_request(&calls);
         assert!(
-            requests[0].starts_with("gh token= ")
-                && requests[0].contains("--hostname ghe-b.example"),
-            "{calls}"
+            request.starts_with("gh token= ") && request.contains("--hostname ghe-b.example"),
+            "{name}: {calls}"
         );
     }
 }
@@ -270,13 +271,9 @@ fn a_foreign_upstream_does_not_cost_the_origin_its_trust() {
     let (out, calls) = checkout.run();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("#N cannot be checked"), "{stdout}");
-    if SPY {
-        let requests: Vec<&str> = calls.lines().filter(|l| l.contains("graphql")).collect();
-        assert_eq!(requests.len(), 1, "{calls}");
-        assert!(
-            requests[0].starts_with("gh token=set ")
-                && requests[0].contains("--hostname ghe.example"),
-            "{calls}"
-        );
-    }
+    let request = the_request(&calls);
+    assert!(
+        request.starts_with("gh token=set ") && request.contains("--hostname ghe.example"),
+        "{calls}"
+    );
 }
