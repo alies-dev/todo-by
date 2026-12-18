@@ -36,6 +36,10 @@ const BATCH: usize = 100;
 const REMEDY: &str = "authenticate with `gh auth login`, or set GH_TOKEN \
                       (in GitHub Actions: permissions: issues: read)";
 
+/// Public hosts of other trackers, whose remotes therefore cannot stand
+/// behind a bare `#N` the way a GitHub Enterprise remote does.
+const FOREIGN_HOSTS: [&str; 3] = ["gitlab.com", "codeberg.org", "bitbucket.org"];
+
 /// A repository an issue reference points at. `host` is a bare hostname
 /// (`github.com`, or a GitHub Enterprise host, optionally with a port), so
 /// the API base is derived rather than stored.
@@ -169,7 +173,10 @@ impl Reference {
         let [.., owner, name, kind, number] = segments[..] else {
             return None;
         };
-        if !matches!(kind, "issues" | "pull") || !valid_host(host) {
+        // `-` is GitLab's separator between a project path and its routes,
+        // and no GitHub login or repository is named `-`.
+        let gitlab_route = owner == "-" || name == "-";
+        if !matches!(kind, "issues" | "pull") || !valid_host(host) || gitlab_route {
             return None;
         }
         Some(Reference {
@@ -180,6 +187,45 @@ impl Reference {
             number: parse_number(number)?,
         })
     }
+}
+
+/// Names the tracker behind a URL shape that cannot be a GitHub reference,
+/// or None. Only shapes GitHub never produces are listed: a Gitea or
+/// self-hosted GitLab `/o/r/issues/N` is indistinguishable from GitHub
+/// Enterprise without asking the host, so it still parses as one.
+fn foreign_tracker(url: &str) -> Option<&'static str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let (_, path) = rest.split(['#', '?']).next()?.split_once('/')?;
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match segments[..] {
+        [.., "-", kind, number] if parse_number(number).is_some() => match kind {
+            "issues" => Some("GitLab issues"),
+            "merge_requests" => Some("GitLab merge requests"),
+            "work_items" => Some("GitLab work items"),
+            _ => None,
+        },
+        [.., "browse", key] => {
+            let (project, number) = key.rsplit_once('-')?;
+            let project_ok = project.starts_with(|c: char| c.is_ascii_alphabetic())
+                && project.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            (project_ok && parse_number(number).is_some()).then_some("Jira issues")
+        }
+        [.., "pulls", number] if parse_number(number).is_some() => {
+            Some("Gitea and Forgejo pull requests")
+        }
+        [.., "pull-requests", number] if parse_number(number).is_some() => {
+            Some("Bitbucket pull requests")
+        }
+        _ => None,
+    }
+}
+
+/// Whether a URL is worth committing a span for: a GitHub reference, or a
+/// foreign tracker's, which is reported rather than left as prose.
+pub fn is_tracker_url(url: &str) -> bool {
+    Reference::parse(url).is_some() || foreign_tracker(url).is_some()
 }
 
 /// Issue numbers are bounded well below `u32::MAX` in practice; the cap
@@ -213,9 +259,13 @@ pub fn looks_like_reference(written: &str) -> bool {
 }
 
 /// Why a marked span isn't a usable reference, with the accepted spelling
-/// named. A URL never reaches this: it carries no marker, so an
-/// unrecognized one stays prose rather than becoming a finding.
+/// named. The only URLs that reach this are foreign trackers' (see
+/// [`is_tracker_url`]); any other unrecognized one stays prose, since a URL
+/// carries no marker.
 pub fn syntax_help(written: &str) -> String {
+    if let Some(tracker) = foreign_tracker(written) {
+        return format!("{tracker} are not supported (todo-by checks GitHub only)");
+    }
     if let Some(help) = unsupported_spelling(written) {
         return help;
     }
@@ -1001,11 +1051,12 @@ fn run(mut cmd: Command, input: &[u8]) -> Result<Ran, String> {
 fn default_repo(dir: &Path) -> Result<Repo, String> {
     let origin = remote_repo(dir, "origin");
     let upstream = remote_repo(dir, "upstream");
+    let foreign = |repo: &Repo| FOREIGN_HOSTS.contains(&repo.host.as_str());
     // `repo` only ever names a github.com repository, so pointing a
     // GitHub Enterprise user at it would send their `#123` to the wrong
     // host, which is the failure this error exists to prevent.
     let fix = |repo: Option<&Repo>| match repo {
-        Some(repo) if repo.host != "github.com" => format!(
+        Some(repo) if repo.host != "github.com" && !foreign(repo) => format!(
             "write these references as full {} issue URLs; the repo config key is \
              github.com only",
             repo.host
@@ -1020,6 +1071,15 @@ fn default_repo(dir: &Path) -> Result<Repo, String> {
             upstream.owner,
             upstream.name,
             fix(Some(&origin))
+        )),
+        // Not a GitHub Enterprise host, so `#N` has no GitHub repository to
+        // mean; sending it to gh would also hand that host the token, since
+        // it is this checkout's own remote.
+        (Some(repo), _) | (None, Some(repo)) if foreign(&repo) => Err(format!(
+            "#N cannot be checked: the git remote is on {}, and todo-by checks \
+             GitHub only; write the full GitHub issue URL, or set \
+             repo = \"owner/name\" in todo-by.toml",
+            repo.host
         )),
         (Some(repo), _) | (None, Some(repo)) => Ok(repo),
         (None, None) => Err(format!(
@@ -1367,6 +1427,45 @@ mod tests {
     }
 
     #[test]
+    fn a_dash_segment_is_never_a_github_owner_or_name() {
+        // GitLab separates the project path from its routes with `/-/`, so
+        // without this its issue URLs read as repository `proj/-`.
+        for url in [
+            "https://gitlab.com/grp/proj/-/issues/5",
+            "https://gitlab.com/grp/-/proj/issues/5",
+        ] {
+            assert_eq!(Reference::parse(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn foreign_tracker_urls_name_their_tracker() {
+        for (url, tracker) in [
+            ("https://gitlab.com/grp/proj/-/issues/5", "GitLab issues"),
+            ("https://gitlab.com/a/b/c/-/merge_requests/5", "GitLab merge requests"),
+            ("https://git.acme.corp/grp/proj/-/work_items/5", "GitLab work items"),
+            ("https://acme.atlassian.net/browse/PROJ-12", "Jira issues"),
+            ("https://codeberg.org/o/r/pulls/5", "Gitea and Forgejo pull requests"),
+            ("https://bitbucket.org/o/r/pull-requests/5#x", "Bitbucket pull requests"),
+        ] {
+            assert_eq!(Reference::parse(url), None, "{url}");
+            let help = syntax_help(url);
+            assert!(help.starts_with(tracker), "{url}: {help}");
+            assert!(help.contains("not supported"), "{url}: {help}");
+        }
+        for not_foreign in [
+            "https://github.com/o/r/issues/1",
+            "https://git.acme.corp/scm/team/app/issues/4",
+            "https://github.com/o/r/pulls",
+            "https://gitlab.com/grp/proj/-/issues",
+            "https://jira.acme.corp/browse/12",
+            "https://example.com/",
+        ] {
+            assert_eq!(foreign_tracker(not_foreign), None, "{not_foreign}");
+        }
+    }
+
+    #[test]
     fn reads_states_and_per_reference_errors() {
         let response = r#"{"data":{"r0":{"n1":{"state":"OPEN"},"n2":{"state":"MERGED"},
                            "n3":null}},"errors":[{"path":["r0","n3"],
@@ -1572,6 +1671,42 @@ mod tests {
                 Outcome::Failed(detail) => assert!(detail.contains("repo ="), "{detail}"),
                 _ => panic!("expected every reference to fail"),
             }
+        }
+    }
+
+    #[test]
+    fn a_bare_reference_on_a_foreign_remote_fails_without_a_request() {
+        // gitlab.com is not a GitHub Enterprise host: `#N` there must not
+        // reach gh, which would also be handed the environment tokens
+        // because the host is the checkout's own remote.
+        let dir = std::env::temp_dir().join(format!("todo-by-foreign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "git@gitlab.com:grp/proj.git"]);
+        let refs = vec![Reference {
+            repo: None,
+            number: 1,
+        }];
+        let (outcomes, failures) = resolve(&refs, None, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(failures.is_empty(), "no request was attempted");
+        match &outcomes[..] {
+            [Outcome::Failed(detail)] => {
+                assert!(detail.contains("gitlab.com"), "{detail}");
+                assert!(detail.contains("repo = \"owner/name\""), "{detail}");
+            }
+            _ => panic!("expected one failed reference"),
         }
     }
 

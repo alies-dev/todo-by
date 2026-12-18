@@ -15,6 +15,7 @@ A tag can fire once a GitHub issue or pull request closes.
 | `.../issues/123#issuecomment-456` | a comment permalink; fragment and query are ignored |
 | `owner/repo#123` | rejected, quoting the exact URL to write instead |
 | `repo#123`, `GH-123`, `#12x` | rejected, naming the accepted spelling |
+| `.../-/issues/5`, `.../-/merge_requests/5`, `.../-/work_items/5`, `.../browse/KEY-5`, `.../pulls/5`, `.../pull-requests/5` | a GitLab, Jira, Gitea or Forgejo, or Bitbucket link: rejected as unsupported, never sent anywhere |
 
 ## The marker
 
@@ -80,6 +81,8 @@ References are batched into one GraphQL request per host (up to 100 at a time), 
 ## Which repository `#123` means
 
 The bare form reads `origin`, or `upstream` when there is no `origin`. Two remotes that disagree, the usual fork checkout, are reported rather than guessed at, since picking one silently would resolve `#123` against somebody else's tracker. Settle it with `repo = "owner/name"` in the config, which skips remote inference entirely. That key is github.com only, so on another host write the references as URLs.
+
+A remote on gitlab.com, codeberg.org or bitbucket.org is not a GitHub host, so `#123` there is reported rather than sent anywhere. Write the GitHub issue URL instead, or set `repo` to the GitHub repository it means.
 
 ## Failures
 

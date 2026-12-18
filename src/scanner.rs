@@ -386,11 +386,12 @@ fn parse_issue_span(bytes: &[u8], start: usize) -> Option<usize> {
     // link is common (this repository's own Homebrew formula documents
     // `brew tap alies-dev/todo-by https://github.com/alies-dev/todo-by`),
     // so a URL commits only when it is genuinely an issue or pull-request
-    // URL, and anything else stays prose. The `#` form keeps the opposite
-    // rule and reports its typos, because there the marker already said a
-    // trigger was intended.
+    // URL (GitHub's, or another tracker's, which is then reported as
+    // unsupported), and anything else stays prose. The `#` form keeps the
+    // opposite rule and reports its typos, because there the marker already
+    // said a trigger was intended.
     let span = std::str::from_utf8(&bytes[start..end]).ok()?;
-    crate::issue::Reference::parse(span).map(|_| end)
+    crate::issue::is_tracker_url(span).then_some(end)
 }
 
 /// Returns the end of a reference written in a spelling this tool does not
@@ -1796,6 +1797,32 @@ mod tests {
             format!("// {TAG} https://github.com/o/r/commits/1"),
         ] {
             assert_eq!(match_line(&line, &todo_by()), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_foreign_tracker_url_is_reported_not_resolved() {
+        // These shapes say which tracker they belong to, so unlike an
+        // arbitrary link they are a trigger nobody can check: reported,
+        // never pending, so they never reach the network.
+        for url in [
+            "https://gitlab.com/grp/proj/-/issues/5",
+            "https://gitlab.com/grp/proj/-/merge_requests/5",
+            "https://gitlab.com/grp/proj/-/work_items/5",
+            "https://acme.atlassian.net/browse/PROJ-12",
+            "https://codeberg.org/o/r/pulls/5",
+            "https://bitbucket.org/o/r/pull-requests/5",
+        ] {
+            let line = format!("// {TAG} {url}. drop the shim");
+            let (written, message) = match_line(&line, &todo_by()).expect("matched");
+            assert_eq!(written, url);
+            assert_eq!(message, "drop the shim");
+            match issue_kind(&line) {
+                Kind::IssueError { detail, .. } => {
+                    assert!(detail.contains("not supported"), "{url}: {detail}")
+                }
+                _ => panic!("expected an error finding for {url}"),
+            }
         }
     }
 
