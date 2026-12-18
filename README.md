@@ -77,6 +77,7 @@ In CI, run the same command; it prints GitHub annotations inside Actions. A read
 - [Configuration](https://github.com/alies-dev/todo-by/blob/main/docs/configuration.md): `todo-by.toml` and environment variables
 - [What gets scanned](https://github.com/alies-dev/todo-by/blob/main/docs/scanning.md): ignore rules, dotfiles, binaries
 - [CI](https://github.com/alies-dev/todo-by/blob/main/docs/ci.md): GitHub Actions workflow and phasing it in
+- [Pipes](https://github.com/alies-dev/todo-by/blob/main/docs/pipes.md): reviewdog, scheduled issues, release checks, pre-commit
 - [Install](https://github.com/alies-dev/todo-by/blob/main/docs/install.md): Homebrew, Cargo, binaries, minimum Rust version
 
 ## Prior art

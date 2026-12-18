@@ -25,11 +25,18 @@ pub enum Kind {
     InvalidDate {
         written: String,
     },
+    /// Due after the warn window. Produced only under `--all`, as a tag
+    /// record rather than a finding.
+    DatePending {
+        written: String,
+        deadline: Date,
+    },
     /// A syntactically valid constraint whose satisfaction the scanner
     /// can't judge: it doesn't know the project's current version. main.rs
     /// resolves these once, after the scan, into `VersionReached` or drops
-    /// the finding entirely when not yet satisfied. Never reaches output
-    /// rendering.
+    /// the finding entirely when not yet satisfied. Only `--all` keeps the
+    /// rest, and they render as tags: pending when a current version was
+    /// resolved, unchecked when none could be.
     VersionPending {
         written: String,
         constraint: Constraint,
@@ -48,10 +55,15 @@ pub enum Kind {
     /// judge, for the same reason as `VersionPending`: answering needs the
     /// network, which the scanner never touches. main.rs resolves these
     /// after the scan into `IssueClosed`, `IssueError`, or a dropped
-    /// finding. Never reaches output rendering.
+    /// finding. Under `--all` the ones left unresolved (offline, or no
+    /// answer) render as unchecked tags.
     IssuePending {
         written: String,
         reference: crate::issue::Reference,
+    },
+    /// Checked online and still open. Produced only under `--all`.
+    IssueOpen {
+        written: String,
     },
     /// The referenced issue or pull request is no longer open. `state` is
     /// the word to print (`closed`, `merged`); the close reason is never
@@ -86,6 +98,8 @@ pub struct ScanCtx<'a> {
     /// Tags to match, in priority order. Never empty. Matching is
     /// case-insensitive regardless of the case stored here.
     pub tags: &'a [String],
+    /// `--all`: report dates beyond the warn window as `DatePending`.
+    pub all: bool,
 }
 
 /// Extracts `(date, message)` for the first matching tag in `line`,
@@ -601,7 +615,8 @@ pub fn scan_text(file_label: &str, text: &str, ctx: &ScanCtx, findings: &mut Vec
 }
 
 /// Classifies a matched trigger span, or returns None when there's nothing
-/// to report (a valid date outside today and the warn window).
+/// to report (a valid date outside today and the warn window, unless
+/// `ctx.all` asks for it).
 ///
 /// Three forms reach here, told apart without re-scanning the line. A span
 /// starting with neither a digit nor `v`/`V` came from
@@ -670,6 +685,10 @@ fn classify(written: &str, ctx: &ScanCtx) -> Option<Kind> {
             }),
             Some(due) => match ctx.warn_until {
                 Some(w) if due <= w => Some(Kind::DueSoon {
+                    written: written.to_string(),
+                    deadline: due,
+                }),
+                _ if ctx.all => Some(Kind::DatePending {
                     written: written.to_string(),
                     deadline: due,
                 }),
@@ -874,7 +893,30 @@ mod tests {
             today,
             warn_until,
             tags,
+            all: false,
         }
+    }
+
+    #[test]
+    fn all_keeps_a_future_date_as_a_pending_tag() {
+        let todo_by_tags = todo_by();
+        let today = Date::new(2998, 1, 1).unwrap();
+        let warn_until = Date::new(2998, 1, 15).unwrap();
+        let c = ScanCtx {
+            all: true,
+            ..ctx(today, Some(warn_until), &todo_by_tags)
+        };
+        let mut findings = Vec::new();
+        scan_text("f", "// todo-by 2999-02 beyond window", &c, &mut findings);
+        scan_text("f", "// todo-by 2998-01-10 in window", &c, &mut findings);
+        assert_eq!(findings.len(), 2);
+        assert!(matches!(
+            &findings[0].kind,
+            Kind::DatePending { written, deadline }
+                if written == "2999-02" && *deadline == Date::new(2999, 2, 28).unwrap()
+        ));
+        // Inside the warn window it is still a warning, never a tag.
+        assert!(matches!(findings[1].kind, Kind::DueSoon { .. }));
     }
 
     fn deadline_of(f: &Finding) -> Option<Date> {
@@ -1643,6 +1685,7 @@ mod tests {
             today: Date::new(2026, 8, 26).unwrap(),
             warn_until: None,
             tags: &todo_by(),
+            all: false,
         };
         let mut findings = Vec::new();
         scan_text("f", line, &ctx, &mut findings);
@@ -1862,6 +1905,7 @@ mod tests {
             today: Date::new(2026, 8, 26).unwrap(),
             warn_until: None,
             tags: &todo_by(),
+            all: false,
         };
         let mut findings = Vec::new();
         let line = format!("// {TAG} #5 and {TAG} 2020-01-01 both");
