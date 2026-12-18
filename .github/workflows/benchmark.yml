@@ -8,6 +8,16 @@ name: Benchmark PR
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Skip PRs that cannot move the numbers: docs, CI config, Renovate config.
+    # Later patterns win, so the two benchmark workflows are back in: a PR
+    # that changes how the benchmark runs must run it.
+    paths:
+      - '**'
+      - '!.github/**'
+      - '.github/workflows/benchmark.yml'
+      - '.github/workflows/benchmark-base.yml'
+      - '!docs/**'
+      - '!renovate.json'
 
 concurrency:
   group: benchmark-${{ github.ref }}
