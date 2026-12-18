@@ -33,7 +33,7 @@ Don't pipe the diff itself (`git diff | todo-by -`). Line numbers then point int
 | `--format` | Output |
 |---|---|
 | `text` | `path:line: reason: message` (`path:line: reason` when the tag has no message), the default outside GitHub Actions |
-| `github` | `::error` and `::warning` annotations, auto-selected inside GitHub Actions |
+| `github` | `::error` and `::warning` annotations whose message is the text line, auto-selected inside GitHub Actions |
 | `json` | JSON Lines, one object per finding, then a summary object |
 
 Every JSON finding carries, after `message`:

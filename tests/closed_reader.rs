@@ -132,15 +132,16 @@ fn findings_into_a_closed_pipe_keep_their_exit_code() {
 
 #[test]
 fn workflow_commands_into_a_closed_pipe_keep_their_exit_code() {
-    // The format CI itself runs under, and the one arm of `render` with no
-    // summary of its own. Nothing about a closed reader changes here
-    // either: a job that scanned overdue tags still fails.
+    // The format CI itself runs under. Nothing about a closed reader
+    // changes here either: a job that scanned overdue tags still fails.
     let dir = tree("github", 3000, OVERDUE_TAG);
     let (code, stderr) = run_and_stop_reading(&["--format", "github"], &dir);
     let _ = fs::remove_dir_all(&dir);
 
     assert!(!stderr.contains("panicked"), "stderr: {stderr}");
     assert_eq!(code, Some(1), "stderr: {stderr}");
+    // Same count as text, on stderr, so the job log ends with it.
+    assert!(stderr.contains("3000 findings"), "stderr: {stderr}");
 }
 
 #[test]

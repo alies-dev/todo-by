@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every JSON finding gains three keys after `message`: `severity` (`warning` for a deadline due soon, `error` otherwise, the same split that picks `::warning` or `::error` and decides whether findings exit 1), `trigger` (the trigger exactly as written, whatever its kind), and `text` (the text format line without its `path:line: ` prefix and without color). A consumer no longer has to rebuild the human-readable line or know which key holds the trigger for each kind. Existing keys keep their names, order and bytes.
 
+### Changed
+
+- `--format github` annotations carry the whole finding in their message: `path:line: reason: message`, the same line the text format prints, and the title is just `todo-by`. GitHub prints only an annotation's message in the job log, so the log used to show the bare tag message, with no path, line, reason or sign of which tool raised it. The summary count (`2 findings, 1 warning`) is now printed on stderr in github format too, as it is in text. Annotation paths lose the leading `./` a scan of `.` gives them; text and JSON paths are unchanged.
+
 ### Fixed
 
 - A tag with no message no longer prints a dangling `: ` in text output: the line ends at the reason.

@@ -30,8 +30,9 @@ const YELLOW: &str = "\x1b[33m";
 const RESET: &str = "\x1b[0m";
 
 /// Renders `findings` to `w` per `opts.format`. Json appends a summary
-/// record to the stream (always, even with zero findings); Text's summary
-/// is a count on stderr and belongs to `summary_line`, not here.
+/// record to the stream (always, even with zero findings); the Text and
+/// Github summary is a count on stderr and belongs to `summary_line`, not
+/// here.
 ///
 /// Every write is fallible and every error is returned: `w` is a pipe as
 /// often as it is a terminal, and a reader that stops reading must end the
@@ -47,9 +48,10 @@ pub fn render(w: &mut dyn Write, findings: &[Finding], opts: &RenderOpts) -> io:
     Ok(())
 }
 
-/// The count Text writes to stderr once a run has something to count.
-/// None for the other two: Github says nothing, and Json carries its
-/// summary as a record inside the stream instead.
+/// The count Text and Github write to stderr once a run has something to
+/// count. None for Json, which carries its summary as a record inside the
+/// stream instead. Github gets it as a plain line, not a workflow command,
+/// so the job log ends with the same count a local run prints.
 ///
 /// Returned rather than written, so that main writes it after stdout has
 /// been flushed. Under `2>&1` the two streams are one, and a buffered
@@ -58,7 +60,7 @@ pub fn render(w: &mut dyn Write, findings: &[Finding], opts: &RenderOpts) -> io:
 /// an internal flush, is what keeps it from silently coming undone.
 pub fn summary_line(findings: &[Finding], format: Format) -> Option<String> {
     match format {
-        Format::Text if !findings.is_empty() => Some(summary_text(findings)),
+        Format::Text | Format::Github if !findings.is_empty() => Some(summary_text(findings)),
         _ => None,
     }
 }
@@ -228,16 +230,35 @@ fn render_text(f: &Finding, opts: &RenderOpts) -> String {
     format!("{}:{}: {}", f.file, f.line, text_body(&phrase, &f.message))
 }
 
+/// The step log shows only an annotation's message, never its properties,
+/// so the message carries the whole text line: without it the log reads
+/// as a bare tag message with no location or reason.
 fn render_github(f: &Finding, today: Date, current_version: Option<&str>) -> String {
-    let title = format!("todo-by {}", reason(&f.kind, today, current_version));
+    let path = github_path(&f.file);
+    let text = text_body(&reason(&f.kind, today, current_version), &f.message);
     format!(
-        "::{} file={},line={},title={}::{}",
+        "::{} file={},line={},title=todo-by::{}:{}: {}",
         severity(&f.kind),
-        gh_escape_property(&f.file),
+        gh_escape_property(path),
         f.line,
-        gh_escape_property(&title),
-        gh_escape_data(&f.message)
+        gh_escape_data(path),
+        f.line,
+        gh_escape_data(&text)
     )
+}
+
+/// A walk of `.` spells every path with a leading `./`; annotations read
+/// as repository paths without it. A backslash separates only on Windows.
+fn github_path(file: &str) -> &str {
+    file.strip_prefix("./")
+        .or_else(|| {
+            if cfg!(windows) {
+                file.strip_prefix(".\\")
+            } else {
+                None
+            }
+        })
+        .unwrap_or(file)
 }
 
 /// Kind-specific keys sit between `line` and `message`; the keys shared by
@@ -620,13 +641,64 @@ mod tests {
         let line = render_finding(&overdue(), &opts(Format::Github, false));
         assert_eq!(
             line,
-            "::error file=src/lib.rs,line=12,title=todo-by overdue since 2000-01-01::remove workaround"
+            "::error file=src/lib.rs,line=12,title=todo-by::src/lib.rs:12: overdue since 2000-01-01: remove workaround"
         );
         let line = render_finding(&invalid(), &opts(Format::Github, false));
         assert_eq!(
             line,
-            "::error file=src/lib.rs,line=30,title=todo-by invalid date 2000-02-30::typo'd date"
+            "::error file=src/lib.rs,line=30,title=todo-by::src/lib.rs:30: invalid date 2000-02-30: typo'd date"
         );
+    }
+
+    #[test]
+    fn github_empty_message_ends_at_the_reason() {
+        let mut f = overdue();
+        f.message = String::new();
+        assert_eq!(
+            render_finding(&f, &opts(Format::Github, false)),
+            "::error file=src/lib.rs,line=12,title=todo-by::src/lib.rs:12: overdue since 2000-01-01"
+        );
+    }
+
+    #[test]
+    fn github_drops_the_leading_current_directory() {
+        let mut f = overdue();
+        f.file = "./src/lib.rs".to_string();
+        assert_eq!(
+            render_finding(&f, &opts(Format::Github, false)),
+            "::error file=src/lib.rs,line=12,title=todo-by::src/lib.rs:12: overdue since 2000-01-01: remove workaround"
+        );
+        // A backslash is a separator only on Windows; elsewhere `.\` can
+        // begin a real file name.
+        f.file = ".\\src\\lib.rs".to_string();
+        let expected = if cfg!(windows) {
+            "src\\lib.rs"
+        } else {
+            ".\\src\\lib.rs"
+        };
+        assert_eq!(
+            render_finding(&f, &opts(Format::Github, false)),
+            format!(
+                "::error file={expected},line=12,title=todo-by::{expected}:12: overdue since 2000-01-01: remove workaround"
+            )
+        );
+        // Text and JSON keep the path as walked.
+        f.file = "./src/lib.rs".to_string();
+        assert!(render_finding(&f, &opts(Format::Text, false)).starts_with("./src/lib.rs:12: "));
+        assert!(render_finding(&f, &opts(Format::Json, false)).contains(r#""path":"./src/lib.rs""#));
+    }
+
+    #[test]
+    fn github_message_is_the_whole_text_line() {
+        for message in ["drop \"it\"", ""] {
+            for mut f in one_of_each_kind() {
+                f.message = message.to_string();
+                let text = render_finding(&f, &opts_with_version(Format::Text, "2.1.0"));
+                let gh = render_finding(&f, &opts_with_version(Format::Github, "2.1.0"));
+                let (_, body) = gh.split_once(",title=todo-by::").expect("todo-by title");
+                assert_eq!(body, text, "{gh}");
+            }
+        }
     }
 
     #[test]
@@ -634,7 +706,7 @@ mod tests {
         let line = render_finding(&due_soon(), &opts(Format::Github, false));
         assert_eq!(
             line,
-            "::warning file=src/lib.rs,line=20,title=todo-by due in 5 days (2000-01-10)::drop feature flag"
+            "::warning file=src/lib.rs,line=20,title=todo-by::src/lib.rs:20: due in 5 days (2000-01-10): drop feature flag"
         );
     }
 
@@ -646,17 +718,15 @@ mod tests {
         );
         assert_eq!(
             line,
-            "::error file=src/api.rs,line=30,title=todo-by version 2.1.0 reached (>=v2.0)::drop legacy endpoint"
+            "::error file=src/api.rs,line=30,title=todo-by::src/api.rs:30: version 2.1.0 reached (>=v2.0): drop legacy endpoint"
         );
         let line = render_finding(
             &unsupported_comparator_finding(),
             &opts(Format::Github, false),
         );
         assert_eq!(
-            // The hint's own ':' goes through gh_escape_property like any
-            // other title content, becoming %3A.
             line,
-            "::error file=src/api.rs,line=32,title=todo-by unsupported comparator \"<\" (use >=vX%3A fires once version reaches X)::old behavior"
+            "::error file=src/api.rs,line=32,title=todo-by::src/api.rs:32: unsupported comparator \"<\" (use >=vX: fires once version reaches X): old behavior"
         );
     }
 
@@ -852,9 +922,10 @@ mod tests {
             render_finding(&f, &opts),
             "src/a.rs:4: #9 is closed (https://github.com/o/r/issues/9): drop the shim"
         );
-        let gh = render_github(&f, opts.today, None);
-        assert!(gh.starts_with("::error file=src/a.rs,line=4,"), "{gh}");
-        assert!(gh.contains("#9 is closed"), "{gh}");
+        assert_eq!(
+            render_github(&f, opts.today, None),
+            "::error file=src/a.rs,line=4,title=todo-by::src/a.rs:4: #9 is closed (https://github.com/o/r/issues/9): drop the shim"
+        );
         let json = render_json_finding(&f, opts.today, None);
         assert!(json.contains(r#""kind":"issue-closed""#), "{json}");
         assert!(json.contains(r##""reference":"#9""##), "{json}");
@@ -962,17 +1033,21 @@ mod tests {
     }
 
     #[test]
-    fn only_text_has_a_stderr_summary() {
+    fn text_and_github_have_the_same_stderr_summary() {
         let findings = vec![overdue(), due_soon()];
         assert_eq!(
             summary_line(&findings, Format::Text).as_deref(),
             Some("1 finding, 1 warning")
         );
+        assert_eq!(
+            summary_line(&findings, Format::Github),
+            summary_line(&findings, Format::Text)
+        );
         // Nothing to count, nothing to say.
         assert_eq!(summary_line(&[], Format::Text), None);
-        // Json carries its count in the stream, Github reports none.
+        assert_eq!(summary_line(&[], Format::Github), None);
+        // Json carries its count in the stream.
         assert_eq!(summary_line(&findings, Format::Json), None);
-        assert_eq!(summary_line(&findings, Format::Github), None);
     }
 
     #[test]
