@@ -72,6 +72,7 @@ Options:
                          (needs gh, or curl with GH_TOKEN set)
       --offline            Never check issue triggers, overriding config
       --exit-zero          Always exit 0 on findings (still 2 on errors)
+      --all                Also list tags that have not fired (text, json)
       --color <WHEN>       Color: auto, always, never [default: auto]
       --files              List files that would be scanned, then exit
       --dump-config        Print effective config, then exit
@@ -101,6 +102,8 @@ struct Cli {
     /// neither was passed and the config decides.
     online: Option<bool>,
     exit_zero: bool,
+    /// Also render tags that have not fired. CLI-only, like `exit_zero`.
+    all: bool,
     color: ColorWhen,
     files: bool,
     dump_config: bool,
@@ -130,6 +133,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
         warn: None,
         online: None,
         exit_zero: false,
+        all: false,
         color: ColorWhen::Auto,
         files: false,
         dump_config: false,
@@ -151,10 +155,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
         // `--online=false` parses as the flag plus a discarded "false", so
         // silently ignoring it does the exact opposite of what was written.
         // Same for every other switch here.
-        const VALUELESS: [&str; 10] = [
+        const VALUELESS: [&str; 11] = [
             "--online",
             "--offline",
             "--exit-zero",
+            "--all",
             "--hidden",
             "--files",
             "--dump-config",
@@ -187,6 +192,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
             "--online" => cli.online = Some(true),
             "--offline" => cli.online = Some(false),
             "--exit-zero" => cli.exit_zero = true,
+            "--all" => cli.all = true,
             "--color" => {
                 cli.color = match value("--color")?.as_str() {
                     "auto" => ColorWhen::Auto,
@@ -519,10 +525,11 @@ fn run_git_describe(run_dir: &Path) -> Result<String, String> {
 
 /// Resolves every `VersionPending` finding the scanner couldn't classify on
 /// its own: promotes satisfied ones to `VersionReached { written }`, and
-/// drops the rest. The current version itself isn't stored on the
-/// finding: it's the same for every finding in a run, so it travels once
-/// via `RenderOpts` instead (set by the caller after this returns).
-fn resolve_version_candidates(findings: &mut Vec<Finding>, current: &Version) {
+/// drops the rest unless `all` keeps them as pending tags. The current
+/// version itself isn't stored on the finding: it's the same for every
+/// finding in a run, so it travels once via `RenderOpts` instead (set by
+/// the caller after this returns).
+fn resolve_version_candidates(findings: &mut Vec<Finding>, current: &Version, all: bool) {
     findings.retain_mut(|f| {
         let scanner::Kind::VersionPending {
             written,
@@ -532,7 +539,7 @@ fn resolve_version_candidates(findings: &mut Vec<Finding>, current: &Version) {
             return true; // not a version candidate, keep as-is
         };
         if !constraint.satisfied_by(current) {
-            return false; // not yet satisfied, drop
+            return all;
         }
         let written = written.clone();
         f.kind = scanner::Kind::VersionReached { written };
@@ -542,10 +549,11 @@ fn resolve_version_candidates(findings: &mut Vec<Finding>, current: &Version) {
 
 /// Applies resolved issue outcomes to the `IssuePending` findings that
 /// produced them, in the same order they were collected: fired references
-/// become `IssueClosed`, unresolvable ones `IssueError`, and open ones are
-/// dropped. Mirrors [`resolve_version_candidates`], which does the same for
-/// version constraints.
-fn resolve_issue_candidates(findings: &mut Vec<Finding>, outcomes: Vec<issue::Outcome>) {
+/// become `IssueClosed`, unresolvable ones `IssueError`, and open or
+/// unanswered ones are dropped, or under `all` kept as `IssueOpen` and
+/// `IssuePending` tags. Mirrors [`resolve_version_candidates`], which does
+/// the same for version constraints.
+fn resolve_issue_candidates(findings: &mut Vec<Finding>, outcomes: Vec<issue::Outcome>, all: bool) {
     let mut outcomes = outcomes.into_iter();
     findings.retain_mut(|f| {
         let scanner::Kind::IssuePending { written, .. } = &f.kind else {
@@ -565,8 +573,13 @@ fn resolve_issue_candidates(findings: &mut Vec<Finding>, outcomes: Vec<issue::Ou
                 f.kind = scanner::Kind::IssueError { written, detail };
                 true
             }
-            // Open, or (unreachable) a short outcome list: nothing to say.
-            _ => false,
+            Some(issue::Outcome::Open) => {
+                f.kind = scanner::Kind::IssueOpen { written };
+                all
+            }
+            // Unanswered, or (unreachable) a short outcome list: stays
+            // pending, which renders as unchecked.
+            _ => all,
         }
     });
 }
@@ -871,6 +884,7 @@ fn scan_roots(
     today: Date,
     warn_until: Option<Date>,
     tags: &[String],
+    all: bool,
 ) -> (Vec<Finding>, bool) {
     let Some(builder) = walk_builder(roots, overrides) else {
         return (Vec::new(), false);
@@ -889,6 +903,7 @@ fn scan_roots(
                             today,
                             warn_until,
                             tags,
+                            all,
                         };
                         let mut local = Vec::new();
                         if let Err(err) = scanner::scan_file(entry.path(), &ctx, &mut local) {
@@ -996,6 +1011,23 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Workflow commands are annotations on findings; a tag that has not
+    // fired has no severity to annotate with. `--files` and
+    // `--dump-config` ignore `--all`, so they are not refused over it.
+    if cli.all && format == Format::Github && !cli.files && !cli.dump_config {
+        let source = if cli.format.is_some() {
+            ""
+        } else if std::env::var_os("TODO_BY_FORMAT").is_some() {
+            " (from TODO_BY_FORMAT)"
+        } else {
+            " (auto-selected in GitHub Actions)"
+        };
+        note!(
+            "--all is not supported with the github format{source}; \
+             pass --format text or --format json"
+        );
+        return ExitCode::from(2);
+    }
 
     let today = match &cli.today {
         Some(s) => match Date::parse_full(s) {
@@ -1117,7 +1149,8 @@ fn main() -> ExitCode {
     }
 
     had_error = had_error || nothing_left_to_read(&fs_paths, has_stdin);
-    let (mut findings, walk_error) = scan_roots(&fs_paths, overrides, today, warn_until, &cfg.tags);
+    let (mut findings, walk_error) =
+        scan_roots(&fs_paths, overrides, today, warn_until, &cfg.tags, cli.all);
     had_error = had_error || walk_error;
 
     if has_stdin {
@@ -1129,6 +1162,7 @@ fn main() -> ExitCode {
             today,
             warn_until,
             tags: &cfg.tags,
+            all: cli.all,
         };
         let stdin = std::io::stdin();
         if let Err(err) = scanner::scan_reader("<stdin>", &mut stdin.lock(), &ctx, &mut findings) {
@@ -1164,7 +1198,7 @@ fn main() -> ExitCode {
             .and_then(|raw| parse_current_version(&raw, &label))
         {
             Ok(current) => {
-                resolve_version_candidates(&mut findings, &current);
+                resolve_version_candidates(&mut findings, &current, cli.all);
                 current_version = Some(current.to_string());
             }
             // A failure here must not swallow the findings that don't
@@ -1172,11 +1206,14 @@ fn main() -> ExitCode {
             // and hiding it because `git describe` found no tag would let
             // an unrelated setup problem mask a real deadline. Report the
             // error, drop only the candidates that can't be judged without
-            // a version, and render the rest; the run still exits 2.
+            // a version (`--all` keeps them as unchecked tags), and render
+            // the rest; the run still exits 2.
             Err(err) => {
                 note!("{err}");
                 had_error = true;
-                findings.retain(|f| !matches!(f.kind, scanner::Kind::VersionPending { .. }));
+                if !cli.all {
+                    findings.retain(|f| !matches!(f.kind, scanner::Kind::VersionPending { .. }));
+                }
             }
         }
     }
@@ -1214,7 +1251,7 @@ fn main() -> ExitCode {
                 note!("{err}");
             }
             had_error = had_error || !failures.is_empty();
-            resolve_issue_candidates(&mut findings, outcomes);
+            resolve_issue_candidates(&mut findings, outcomes, cli.all);
         } else {
             // Not an error: the trigger is opt-in, so "not checked" is the
             // configured state. It is still said out loud, because a tag
@@ -1224,7 +1261,9 @@ fn main() -> ExitCode {
                 "{pending_issues} issue tag{} not checked (pass --online to check GitHub)",
                 if pending_issues == 1 { "" } else { "s" }
             );
-            findings.retain(|f| !matches!(f.kind, scanner::Kind::IssuePending { .. }));
+            if !cli.all {
+                findings.retain(|f| !matches!(f.kind, scanner::Kind::IssuePending { .. }));
+            }
         }
     }
 
@@ -1233,6 +1272,7 @@ fn main() -> ExitCode {
         color,
         today,
         current_version,
+        all: cli.all,
     };
     if let Err(code) = write_stdout(|w| output::render(w, &findings, &opts)) {
         return code;
@@ -1593,7 +1633,7 @@ mod tests {
             version_pending(">=v999.0", "not yet"),
         ];
         let current = Version::parse("2.1.0").unwrap();
-        resolve_version_candidates(&mut findings, &current);
+        resolve_version_candidates(&mut findings, &current, false);
 
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].message, "satisfied");
@@ -1601,6 +1641,26 @@ mod tests {
             scanner::Kind::VersionReached { written } => assert_eq!(written, ">=v2.0"),
             _ => panic!("expected VersionReached"),
         }
+    }
+
+    #[test]
+    fn all_keeps_unsatisfied_versions_pending() {
+        let mut findings = vec![
+            version_pending(">=v2.0", "satisfied"),
+            version_pending(">=v999.0", "not yet"),
+        ];
+        let current = Version::parse("2.1.0").unwrap();
+        resolve_version_candidates(&mut findings, &current, true);
+
+        assert_eq!(findings.len(), 2);
+        assert!(matches!(
+            findings[0].kind,
+            scanner::Kind::VersionReached { .. }
+        ));
+        assert!(matches!(
+            &findings[1].kind,
+            scanner::Kind::VersionPending { written, .. } if written == ">=v999.0"
+        ));
     }
 
     #[test]
@@ -1744,6 +1804,7 @@ mod tests {
             "--hidden=no",
             "--files=x",
             "--dump-config=x",
+            "--all=yes",
         ] {
             let err = parse_args(args(&[arg])).expect_err("rejected");
             assert!(err.contains("takes no value"), "{arg}: {err}");
@@ -1751,9 +1812,12 @@ mod tests {
         // The bare forms still work. `--hidden` no longer sets anything,
         // but it must still parse: an existing CI invocation carrying it
         // has to keep running, and it has to keep being a valueless flag.
-        let cli = parse_args(args(&["--online", "--exit-zero", "--hidden"])).expect("valid");
+        let cli =
+            parse_args(args(&["--online", "--exit-zero", "--hidden", "--all"])).expect("valid");
         assert_eq!(cli.online, Some(true));
         assert!(cli.exit_zero);
+        assert!(cli.all);
+        assert!(!parse_args(args(&[])).unwrap().all);
         assert_eq!(cli.paths, vec![PathBuf::from(".")]);
     }
 
@@ -1800,6 +1864,7 @@ mod tests {
                 issue::Outcome::Open,
                 issue::Outcome::Failed("no access".to_string()),
             ],
+            false,
         );
         assert_eq!(findings.len(), 3);
         assert!(matches!(
@@ -1818,9 +1883,43 @@ mod tests {
     }
 
     #[test]
+    fn all_keeps_open_and_unanswered_issues_as_tags() {
+        let mut findings = vec![
+            issue_pending("#1"),
+            issue_pending("#2"),
+            issue_pending("#3"),
+        ];
+        resolve_issue_candidates(
+            &mut findings,
+            vec![
+                issue::Outcome::Open,
+                issue::Outcome::Fired {
+                    state: "closed",
+                    url: "https://github.com/o/r/issues/2".to_string(),
+                },
+                issue::Outcome::Unanswered,
+            ],
+            true,
+        );
+        assert_eq!(findings.len(), 3);
+        assert!(matches!(
+            &findings[0].kind,
+            scanner::Kind::IssueOpen { written } if written == "#1"
+        ));
+        assert!(matches!(
+            &findings[1].kind,
+            scanner::Kind::IssueClosed { written, .. } if written == "#2"
+        ));
+        assert!(matches!(
+            &findings[2].kind,
+            scanner::Kind::IssuePending { written, .. } if written == "#3"
+        ));
+    }
+
+    #[test]
     fn a_short_outcome_list_drops_the_unanswered_candidates() {
         let mut findings = vec![issue_pending("#1"), issue_pending("#2")];
-        resolve_issue_candidates(&mut findings, vec![issue::Outcome::Open]);
+        resolve_issue_candidates(&mut findings, vec![issue::Outcome::Open], false);
         assert!(findings.is_empty());
     }
 
@@ -1839,6 +1938,7 @@ mod tests {
                 },
                 issue::Outcome::Unanswered,
             ],
+            false,
         );
         assert_eq!(findings.len(), 1);
         assert!(matches!(
@@ -1941,7 +2041,7 @@ mod tests {
     fn scanned(roots: &[PathBuf], root: &Path, overrides: Option<Override>) -> Vec<String> {
         let today = Date::parse_full("2999-01-01").unwrap();
         let tags = vec!["todo-by".to_string()];
-        let (findings, had_error) = scan_roots(roots, overrides, today, None, &tags);
+        let (findings, had_error) = scan_roots(roots, overrides, today, None, &tags, false);
         assert!(!had_error, "scan reported an I/O error");
         relative_to(root, findings.into_iter().map(|f| f.file))
     }

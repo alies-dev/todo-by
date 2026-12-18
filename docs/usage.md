@@ -10,6 +10,7 @@ todo-by --offline               # never check issue tags, overriding the config
 todo-by --current-version 2.1.0 # set the version that version tags compare against
 todo-by --today 2026-12-31      # pretend it is another day (dry runs)
 todo-by --exit-zero             # report, but never fail on findings
+todo-by --all --format json     # also list every tag that has not fired yet
 todo-by --files                 # list files that would be scanned, then exit
 todo-by --dump-config           # print the effective config and its sources, then exit
 ```
@@ -43,6 +44,28 @@ Every JSON finding carries, after `message`:
 - `text`: what text output prints after `path:line: `, without color
 
 `--color auto|always|never` controls color in text output.
+
+## Listing tags that have not fired
+
+`--all` also lists every tag that produced no finding, for deadline calendars or a check against another tracker. Findings print exactly as without it. A tag never counts as a finding or a warning, so it never changes the exit code. `--all` works with `text` and `json`; with `github` (including the format picked automatically in GitHub Actions) it is a usage error, since an annotation needs a severity.
+
+In text, a tag prints as `path:line: reason: message`, and the stderr count adds `N tags`:
+
+```text
+src/billing.ts:12: pending until 2027-01-31 (in 45 days): drop the old rates
+src/api.ts:40: pending until >=v3.0 (current 2.4.1): remove the v1 routes
+src/sync.ts:7: #123 not checked: remove the retry once fixed
+```
+
+In JSON, a tag is a `{"type":"tag", ...}` record, in the same path and line order as findings. It has the same keys as a finding except `severity`, plus a `status`:
+
+| `kind` | `status` | Kind keys |
+|---|---|---|
+| `date` | `pending` (beyond today and `--warn`) | `date`, `deadline`, `days_until_due` |
+| `version` | `pending`, or `unchecked` when no current version could be found (the run still exits 2) | `constraint`, `current_version` (`null` when `unchecked`) |
+| `issue` | `open`, or `unchecked` (offline, or GitHub gave no answer) | `reference` |
+
+The summary object gains `"tags": N`, only under `--all`. `--all` does not turn on `--online`, and `--files` and `--dump-config` ignore it.
 
 ## Exit codes
 
