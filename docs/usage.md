@@ -35,7 +35,7 @@ Don't pipe the diff itself (`git diff | todo-by -`). Line numbers then point int
 |---|---|
 | `text` | `path:line: reason: message` (`path:line: reason` when the tag has no message), the default outside GitHub Actions |
 | `github` | `::error` and `::warning` annotations, auto-selected inside GitHub Actions |
-| `json` | JSON Lines, one object per finding, then a summary object |
+| `json` | JSON Lines, one object per finding (and per tag under `--all`), then a summary object |
 
 Every JSON finding carries, after `message`:
 
@@ -49,7 +49,7 @@ Every JSON finding carries, after `message`:
 
 `--all` also lists every tag that produced no finding, for deadline calendars or a check against another tracker. Findings print exactly as without it. A tag never counts as a finding or a warning, so it never changes the exit code. `--all` works with `text` and `json`; with `github` (including the format picked automatically in GitHub Actions) it is a usage error, since an annotation needs a severity.
 
-In text, a tag prints as `path:line: reason: message`, and the stderr count adds `N tags`:
+In text, a tag prints as `path:line: reason: message`, or `path:line: reason` when it has no message, like a finding. The stderr count adds `N tags`, and leaves it out when no tag was listed:
 
 ```text
 src/billing.ts:12: pending until 2027-01-31 (in 45 days): drop the old rates
@@ -57,7 +57,7 @@ src/api.ts:40: pending until >=v3.0 (current 2.4.1): remove the v1 routes
 src/sync.ts:7: #123 not checked: remove the retry once fixed
 ```
 
-In JSON, a tag is a `{"type":"tag", ...}` record, in the same path and line order as findings. It has the same keys as a finding except `severity`, plus a `status`:
+In JSON, a tag is a record in the same path and line order as findings, with these keys in order: `type` (`tag`), `kind`, `status`, `path`, `line`, the kind keys below, then `message`, `trigger` and `text`. It has no `severity`.
 
 | `kind` | `status` | Kind keys |
 |---|---|---|
