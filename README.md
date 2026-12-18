@@ -12,15 +12,15 @@
 
 Write a TODO with a trigger. `todo-by` stays quiet until the trigger fires, then fails the build. Works in any language and any comment style.
 
-| When | Write |
-|---|---|
-| A feature flag rollout ends on Dec 1 | `// @todo-by 2026-12-01 delete the new_checkout flag` |
-| A runtime reaches end of life in October | `# @todo-by 2026-10 drop the Python 3.10 compat shim` |
-| A deprecated API goes away in the next major | `// @todo-by v3.0 remove the deprecated getUser()` |
-| Code must survive 2.0 and go right after it | `// @todo-by >v2.0 remove the 1.x config migration` |
-| A test is skipped until your bug is fixed | `// @todo-by #482 re-enable the flaky upload test` |
-| You work around a bug in a dependency | `// @todo-by https://github.com/acme/http/issues/45 remove the retry workaround` |
-| You patched a dependency until their fix merges | `# @todo-by https://github.com/acme/http/pull/88 drop the vendored patch` |
+```ts
+// @todo-by 2026-12-01 delete the new_checkout flag
+// @todo-by 2026-10 drop the Python 3.10 compat shim
+// @todo-by v3.0 remove the deprecated getUser()
+// @todo-by >v2.0 remove the 1.x config migration
+// @todo-by #482 re-enable the flaky upload test
+// @todo-by https://github.com/acme/http/issues/45 remove the retry workaround
+// @todo-by https://github.com/acme/http/pull/88 drop the vendored patch
+```
 
 Once a trigger fires:
 
@@ -33,6 +33,21 @@ $ todo-by --online
 ```
 
 Use it for small, mechanical chores (delete, revert, re-enable) that wait on a date, a release, or an issue. Work that needs an owner or a discussion belongs in your issue tracker.
+
+## Tag syntax
+
+All three lines below are the same tag:
+
+```ts
+// @todo-by 2026-12-01 delete the new_checkout flag
+// TODO-BY: 2026-12-01 - delete the new_checkout flag
+/* todo-by 2026-12-01 delete the new_checkout flag */
+```
+
+- The `@` is optional, and the tag is case-insensitive.
+- A colon may follow the tag, and one separator (`-`, `:`, `.`, `,`, `;`, `)`) may follow the trigger.
+- Trailing comment closers (`*/`, `-->`, `#}`, `}}`) are dropped from the message.
+- Every trigger on a line is reported, not just the first.
 
 ## Install
 
