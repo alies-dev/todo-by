@@ -1812,6 +1812,8 @@ mod tests {
             "https://acme.atlassian.net/browse/PROJ-12",
             "https://codeberg.org/o/r/pulls/5",
             "https://bitbucket.org/o/r/pull-requests/5",
+            "https://gitlab.com/grp/proj/-/merge_requests/5/diffs",
+            "https://gitlab.com/o/r/issues/5",
         ] {
             let line = format!("// {TAG} {url}. drop the shim");
             let (written, message) = match_line(&line, &todo_by()).expect("matched");

@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Issue links to other trackers are reported instead of being sent to GitHub or ignored. A GitLab issue link (`/-/issues/N`) read as a GitHub repository named `-`, and with `--online` went to `gh` as if the GitLab host were a GitHub Enterprise instance; GitLab merge requests and work items, Jira (`/browse/KEY-N`), Gitea and Forgejo (`/pulls/N`) and Bitbucket (`/pull-requests/N`) links were silently prose. Each now gets one finding naming its tracker as unsupported, and none of them reaches the network.
-- A bare issue number in a checkout whose git remote is on gitlab.com, codeberg.org or bitbucket.org is reported with the fix to apply (a GitHub issue URL, or the `repo` config key) instead of going to `gh` for that host, which, as the checkout's own remote host, was also handed the GitHub tokens in the environment.
+- Issue links to other trackers are reported instead of being sent to GitHub or ignored. A GitLab issue link (`/-/issues/N`) read as a GitHub repository named `-`, and with `--online` went to `gh` as if the GitLab host were a GitHub Enterprise instance; GitLab merge requests and work items, Jira (`/browse/KEY-N`), Gitea and Forgejo (`/pulls/N`) and Bitbucket (`/pull-requests/N`) links were silently prose. Each now gets one finding naming its tracker as unsupported, and none of them reaches the network. That includes GitLab links with a trailing page (`/-/merge_requests/N/diffs`) and any issue link on gitlab.com, codeberg.org or bitbucket.org, which no longer passes for a GitHub Enterprise one.
+- A bare issue number in a checkout whose git remote is on gitlab.com, codeberg.org or bitbucket.org (their `altssh.` hosts included) is reported with the fix to apply (a GitHub issue URL, or the `repo` config key) instead of going to `gh` for that host, which, as the checkout's own remote host, was also handed the GitHub tokens in the environment.
 
 ## [0.5.0] - 2026-08-26
 
