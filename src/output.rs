@@ -52,7 +52,9 @@ pub fn render(w: &mut dyn Write, findings: &[Finding], opts: &RenderOpts) -> io:
 /// The count Text and Github write to stderr once a run has something to
 /// count. None for Json, which carries its summary as a record inside the
 /// stream instead. Github gets it as a plain line, not a workflow command,
-/// so the job log ends with the same count a local run prints.
+/// so the job log shows the same count a local run prints. Where in the
+/// log is up to the Actions runner, which reads stdout and stderr
+/// separately and may interleave them.
 ///
 /// Returned rather than written, so that main writes it after stdout has
 /// been flushed. Under `2>&1` the two streams are one, and a buffered

@@ -139,7 +139,7 @@ fn workflow_commands_into_a_closed_pipe_keep_their_exit_code() {
 
     assert!(!stderr.contains("panicked"), "stderr: {stderr}");
     assert_eq!(code, Some(1), "stderr: {stderr}");
-    // Same count as text, on stderr, so the job log ends with it.
+    // Same count as text, on stderr, so the job log shows it.
     assert!(stderr.contains("3000 findings"), "stderr: {stderr}");
 }
 
