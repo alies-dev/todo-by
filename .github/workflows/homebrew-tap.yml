@@ -1,4 +1,4 @@
-name: Update Homebrew tap
+name: Update Homebrew tap and docs pin
 
 # Chains off the cargo-dist Release workflow. A release created with the
 # workflow's GITHUB_TOKEN does not emit a `release: published` event (Actions
@@ -6,7 +6,8 @@ name: Update Homebrew tap
 # fires regardless. head_branch carries the pushed tag (Release only triggers on
 # tag pushes and PRs; the `event == 'push'` guard drops the PR runs).
 # Regenerates Formula/todo-by.rb with the new version and asset checksums,
-# then commits it to the default branch via the Contents API.
+# points the docs/ci.md example at the new musl binary, then commits both to
+# the default branch via the Contents API.
 on:
   workflow_run:
     workflows: ["Release"]
@@ -102,28 +103,54 @@ jobs:
           end
           EOF
 
-      - name: Commit formula via Contents API
+      - name: Update docs/ci.md pin
+        env:
+          TAG: ${{ github.event.inputs.tag || github.event.workflow_run.head_branch }}
+        run: |
+          MUSL=$(grep ' \*todo-by-cli-x86_64-unknown-linux-musl\.tar\.xz$' sha256.sum | awk '{print $1}')
+          if [ -z "$MUSL" ]; then
+            echo "Missing sha256 for x86_64-unknown-linux-musl" >&2
+            exit 1
+          fi
+          sed -i -E \
+            -e "s/^( *TODOBY_VERSION: ).*/\1${TAG}/" \
+            -e "s/^( *TODOBY_SHA256: ).*/\1${MUSL}/" \
+            docs/ci.md
+          # Fail loudly if the example block changed shape and sed matched nothing.
+          grep -qx " *TODOBY_VERSION: ${TAG}" docs/ci.md
+          grep -qx " *TODOBY_SHA256: ${MUSL}" docs/ci.md
+
+      - name: Commit via Contents API
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.tag || github.event.workflow_run.head_branch }}
         run: |
           BRANCH="${{ github.event.repository.default_branch }}"
 
-          CURRENT_SHA=$(gh api \
-            "repos/${{ github.repository }}/contents/Formula/todo-by.rb?ref=${BRANCH}" \
-            --jq .sha 2>/dev/null || true)
+          # One commit per file; a file that came out unchanged is skipped, so
+          # re-running for the same tag commits nothing.
+          commit() {
+            local path="$1" message="$2" current_sha
+            current_sha=$(gh api \
+              "repos/${{ github.repository }}/contents/${path}?ref=${BRANCH}" \
+              --jq .sha 2>/dev/null || true)
+            if [ "$current_sha" = "$(git hash-object "$path")" ]; then
+              echo "${path} already up to date"
+              return
+            fi
 
-          CONTENT_B64=$(base64 -w0 < Formula/todo-by.rb)
+            local args=(
+              -X PUT
+              "repos/${{ github.repository }}/contents/${path}"
+              -f "message=${message} [skip ci]"
+              -f "content=$(base64 -w0 < "$path")"
+              -f "branch=${BRANCH}"
+            )
+            if [ -n "$current_sha" ]; then
+              args+=(-f "sha=${current_sha}")
+            fi
+            gh api "${args[@]}" > /dev/null
+          }
 
-          ARGS=(
-            -X PUT
-            "repos/${{ github.repository }}/contents/Formula/todo-by.rb"
-            -f "message=chore: bump homebrew formula to ${TAG} [skip ci]"
-            -f "content=${CONTENT_B64}"
-            -f "branch=${BRANCH}"
-          )
-          if [ -n "$CURRENT_SHA" ]; then
-            ARGS+=(-f "sha=${CURRENT_SHA}")
-          fi
-
-          gh api "${ARGS[@]}"
+          commit Formula/todo-by.rb "chore: bump homebrew formula to ${TAG}"
+          commit docs/ci.md "docs: pin ${TAG} in the CI example"
