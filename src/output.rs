@@ -2,6 +2,7 @@
 //! GitHub Actions workflow commands, or JSON Lines.
 
 use std::io::{self, Write};
+use std::path::Path;
 
 use crate::date::Date;
 use crate::scanner::{Finding, Kind};
@@ -236,8 +237,11 @@ fn render_text(f: &Finding, opts: &RenderOpts) -> String {
 fn render_github(f: &Finding, today: Date, current_version: Option<&str>) -> String {
     let path = github_path(&f.file);
     let text = text_body(&reason(&f.kind, today, current_version), &f.message);
+    // The runner splits `file==x` on `=` and drops the empty piece,
+    // annotating `x`; a `./` in front keeps the name whole.
+    let file_prefix = if path.starts_with('=') { "./" } else { "" };
     format!(
-        "::{} file={},line={},title=todo-by::{}:{}: {}",
+        "::{} file={file_prefix}{},line={},title=todo-by::{}:{}: {}",
         severity(&f.kind),
         gh_escape_property(path),
         f.line,
@@ -248,16 +252,14 @@ fn render_github(f: &Finding, today: Date, current_version: Option<&str>) -> Str
 }
 
 /// A walk of `.` spells every path with a leading `./`; annotations read
-/// as repository paths without it. A backslash separates only on Windows.
+/// as repository paths without it. Stripped as a path component rather
+/// than as text, so `.//src` stays relative and `.\` counts as a prefix
+/// only where a backslash is a separator.
 fn github_path(file: &str) -> &str {
-    file.strip_prefix("./")
-        .or_else(|| {
-            if cfg!(windows) {
-                file.strip_prefix(".\\")
-            } else {
-                None
-            }
-        })
+    Path::new(file)
+        .strip_prefix(".")
+        .ok()
+        .and_then(Path::to_str)
         .unwrap_or(file)
 }
 
@@ -668,6 +670,13 @@ mod tests {
             render_finding(&f, &opts(Format::Github, false)),
             "::error file=src/lib.rs,line=12,title=todo-by::src/lib.rs:12: overdue since 2000-01-01: remove workaround"
         );
+        // A root typed as `.//src` keeps its doubled separator, and the
+        // path must stay relative once the `.` is gone.
+        f.file = ".//src/lib.rs".to_string();
+        assert_eq!(
+            render_finding(&f, &opts(Format::Github, false)),
+            "::error file=src/lib.rs,line=12,title=todo-by::src/lib.rs:12: overdue since 2000-01-01: remove workaround"
+        );
         // A backslash is a separator only on Windows; elsewhere `.\` can
         // begin a real file name.
         f.file = ".\\src\\lib.rs".to_string();
@@ -686,6 +695,29 @@ mod tests {
         f.file = "./src/lib.rs".to_string();
         assert!(render_finding(&f, &opts(Format::Text, false)).starts_with("./src/lib.rs:12: "));
         assert!(render_finding(&f, &opts(Format::Json, false)).contains(r#""path":"./src/lib.rs""#));
+    }
+
+    #[test]
+    fn github_file_property_never_starts_with_equals() {
+        // The runner splits `file==notes.rs` on `=` and drops the empty
+        // piece, annotating `notes.rs` instead.
+        let mut f = overdue();
+        f.file = "./=notes.rs".to_string();
+        assert_eq!(
+            render_finding(&f, &opts(Format::Github, false)),
+            "::error file=./=notes.rs,line=12,title=todo-by::=notes.rs:12: overdue since 2000-01-01: remove workaround"
+        );
+    }
+
+    #[test]
+    fn github_line_escapes_path_and_message() {
+        let mut f = overdue();
+        f.file = "./a,b:c%.rs".to_string();
+        f.message = "50% done, a::b\r\nnext".to_string();
+        assert_eq!(
+            render_finding(&f, &opts(Format::Github, false)),
+            "::error file=a%2Cb%3Ac%25.rs,line=12,title=todo-by::a,b:c%25.rs:12: overdue since 2000-01-01: 50%25 done, a::b%0D%0Anext"
+        );
     }
 
     #[test]
@@ -1083,7 +1115,7 @@ mod tests {
     }
 
     #[test]
-    fn github_format_writes_no_summary() {
+    fn github_stream_has_no_summary_record() {
         let mut buf = Vec::new();
         render(&mut buf, &[overdue()], &opts(Format::Github, false)).unwrap();
         let out = String::from_utf8(buf).unwrap();

@@ -63,11 +63,10 @@ fn tree(name: &str, files: usize, contents: &str) -> PathBuf {
 /// A run that answers to its arguments and nothing else.
 ///
 /// The environment decides a great deal here: `GITHUB_ACTIONS` alone
-/// switches the output format to workflow commands, which have no summary
-/// line, and the tests run inside CI as often as outside it. The working
-/// directory matters too, since a `todo-by.toml` anywhere above it would
-/// be loaded. Both are pinned so a test measures the code and not the
-/// machine it runs on.
+/// switches the output format to workflow commands, and the tests run
+/// inside CI as often as outside it. The working directory matters too,
+/// since a `todo-by.toml` anywhere above it would be loaded. Both are
+/// pinned so a test measures the code and not the machine it runs on.
 fn todo_by(args: &[&str], dir: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_todo-by"));
     cmd.args(args)
