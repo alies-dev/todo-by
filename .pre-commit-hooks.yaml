@@ -1,0 +1,7 @@
+- id: todo-by
+  name: todo-by
+  description: Fail on due todo-by tags (dates, versions, and closed GitHub issues or pull requests when online)
+  entry: todo-by
+  language: rust
+  types: [text]
+  pass_filenames: true
