@@ -3,14 +3,30 @@
   "extends": [
     "config:recommended"
   ],
+  "automergeType": "pr",
+  "automergeStrategy": "squash",
+  "platformAutomerge": false,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "automerge": true,
+    "schedule": ["* 0-3 1 * *"]
+  },
   "packageRules": [
     {
-      "description": "Auto-merge non-major updates once every check on the PR is green. Renovate merges itself instead of using GitHub auto-merge, which would need required checks on main and those would block the Homebrew tap workflow's direct commit.",
+      "description": "Auto-merge non-major updates once every check on the PR is green. Renovate merges itself (platformAutomerge: false) instead of using GitHub auto-merge, which would need required checks on main and those would block the Homebrew tap workflow's direct commit.",
       "matchUpdateTypes": ["minor", "patch", "pin", "digest", "pinDigest"],
-      "automerge": true,
-      "automergeType": "pr",
-      "automergeStrategy": "squash",
-      "platformAutomerge": false
+      "automerge": true
+    },
+    {
+      "description": "Hold versioned updates for 3 days so a compromised release is likely yanked before it is proposed, let alone auto-merged. Digest updates are left out: they often carry no release timestamp, and Renovate keeps such an update pending forever.",
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "One PR for all non-major GitHub Actions bumps instead of one per action.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest", "pinDigest"],
+      "groupName": "GitHub Actions"
     }
   ]
 }
