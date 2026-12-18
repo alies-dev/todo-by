@@ -1,24 +1,42 @@
-//! Runs the real binary with `--online` in a checkout whose remote belongs
-//! to another tracker, and checks that nothing was handed to a transport.
+//! Runs the real binary with `--online` in a checkout with a remote on
+//! another tracker, and checks what was handed to a transport.
 //!
-//! An empty failure list from the resolver cannot prove that: what matters
-//! is whether `gh` or `curl` was ever spawned, since gh would be given the
-//! environment tokens for the checkout's own remote host. So fake ones go
-//! first on PATH and record every call, and git runs with no system or
-//! global config, so an `insteadOf` alias cannot reroute the remote.
+//! An empty failure list from the resolver cannot prove that nothing was
+//! sent: what matters is whether `gh` or `curl` was ever spawned, and with
+//! which credentials, since gh is given the environment tokens for a host
+//! this checkout trusts. So fake ones go first on PATH and record every
+//! call, and git runs with no system or global config, so an `insteadOf`
+//! alias cannot reroute a remote.
 
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
-/// Split in two so this file does not carry a whole tag: CI scans the
-/// repository with the tool itself.
+/// Whether the fake transports can run here. They are shell scripts, so
+/// elsewhere only the findings and the exit code are checked.
+const SPY: bool = cfg!(unix);
+
+/// Where the fakes append their calls. Outside the `TODO_BY_` prefix, which
+/// [`isolated`] strips.
+const LOG_VAR: &str = "FAKE_TRANSPORT_LOG";
+
+/// A bare reference and a foreign link, split in two so this file does not
+/// carry a whole tag: CI scans the repository with the tool itself.
 const FIXTURE: &str = concat!(
     "// todo-",
     "by #5 bare reference\n",
     "// todo-",
     "by https://codeberg.org:8443/o/r/issues/5 foreign link\n",
 );
+
+/// Removes the test's directory however the test ends, panics included.
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Strips everything from the environment that could steer git or the
 /// output format away from what the test sets up.
@@ -30,21 +48,22 @@ fn isolated(cmd: &mut Command, global_config: &Path) {
         }
     }
     cmd.env_remove("GITHUB_ACTIONS")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", global_config)
         .env("GH_ENTERPRISE_TOKEN", "secret");
 }
 
-/// Fake `gh` and `curl` appending their argv to `log`. Shell scripts, so
-/// Unix only; elsewhere the run still has to report the finding and exit 1.
+/// Fake `gh` and `curl`, each appending one line per call: its name,
+/// whether it was handed the enterprise token, and its arguments.
 #[cfg(unix)]
-fn fake_transports(bin: &Path, log: &Path) {
+fn fake_transports(bin: &Path) {
     use std::os::unix::fs::PermissionsExt;
     for name in ["gh", "curl"] {
         let script = bin.join(name);
         let body = format!(
-            "#!/bin/sh\necho \"{name} $*\" >> '{}'\nexit 1\n",
-            log.display()
+            "#!/bin/sh\necho \"{name} token=${{GH_ENTERPRISE_TOKEN:+set}} $*\" >> \"${LOG_VAR}\"\nexit 1\n"
         );
         fs::write(&script, body).expect("fake transport");
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -52,15 +71,109 @@ fn fake_transports(bin: &Path, log: &Path) {
 }
 
 #[cfg(not(unix))]
-fn fake_transports(_bin: &Path, _log: &Path) {}
+fn fake_transports(_bin: &Path) {}
+
+/// A checkout with the given remotes and `fixture`, and an environment
+/// whose PATH finds the fakes first.
+struct Checkout {
+    _dir: TempDir,
+    repo: PathBuf,
+    global_config: PathBuf,
+    log: PathBuf,
+    path: std::ffi::OsString,
+}
+
+impl Checkout {
+    fn new(name: &str, remotes: &[(&str, &str)], fixture: &str) -> Checkout {
+        let dir = std::env::temp_dir().join(format!(
+            "todo-by-foreign-remote-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let guard = TempDir(dir.clone());
+        let (bin, repo) = (dir.join("bin"), dir.join("repo"));
+        fs::create_dir_all(&bin).expect("bin dir");
+        fs::create_dir_all(&repo).expect("repo dir");
+        let (global_config, log) = (dir.join("gitconfig"), dir.join("calls.log"));
+        fs::write(&global_config, "").expect("empty git config");
+        fake_transports(&bin);
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .expect("PATH");
+
+        let mut setup = vec![vec!["init", "-q"]];
+        setup.extend(
+            remotes
+                .iter()
+                .map(|(remote, url)| vec!["remote", "add", remote, url]),
+        );
+        for args in &setup {
+            let mut git = Command::new("git");
+            git.args(args).current_dir(&repo);
+            isolated(&mut git, &global_config);
+            assert!(git.status().expect("run git").success(), "git {args:?}");
+        }
+        fs::write(repo.join("a.rs"), fixture).expect("fixture");
+        let checkout = Checkout {
+            _dir: guard,
+            repo,
+            global_config,
+            log,
+            path,
+        };
+        checkout.prove_the_spy_works();
+        checkout
+    }
+
+    /// Calls both fakes through the PATH the real run gets, so an empty log
+    /// afterwards means nothing was called rather than that a real gh
+    /// shadowed the fake or the log could not be written.
+    fn prove_the_spy_works(&self) {
+        if !SPY {
+            return;
+        }
+        for name in ["gh", "curl"] {
+            let mut cmd = Command::new(name);
+            cmd.arg("--probe")
+                .env("PATH", &self.path)
+                .env(LOG_VAR, &self.log);
+            isolated(&mut cmd, &self.global_config);
+            cmd.output().expect("run the fake transport");
+        }
+        let calls = fs::read_to_string(&self.log).expect("the fakes write the log");
+        assert_eq!(calls, "gh token=set --probe\ncurl token=set --probe\n");
+        fs::write(&self.log, "").expect("truncate the log");
+    }
+
+    /// Runs `todo-by --online` and returns its output and every call the
+    /// fakes recorded.
+    fn run(&self) -> (Output, String) {
+        let mut todo_by = Command::new(env!("CARGO_BIN_EXE_todo-by"));
+        todo_by
+            .args(["--online", "--format", "json"])
+            .current_dir(&self.repo)
+            .env("PATH", &self.path)
+            .env(LOG_VAR, &self.log);
+        isolated(&mut todo_by, &self.global_config);
+        let out = todo_by.output().expect("run todo-by");
+        let calls = if SPY {
+            fs::read_to_string(&self.log).expect("read the log")
+        } else {
+            String::new()
+        };
+        (out, calls)
+    }
+}
 
 #[test]
 fn a_foreign_remote_never_reaches_a_transport() {
     // The second spelling is the same host written fully qualified, which
     // once slipped past an exact comparison and was trusted with tokens.
     // The others are origins GitHub would refuse (a slug outside its
-    // charset, a query hiding another host, no path at all): none may be
-    // dropped, letting the GitHub upstream answer for `#N`.
+    // charset, a query hiding another host, no path at all) or an scp-like
+    // remote whose path starts with `//`: none may be dropped or misread,
+    // letting the GitHub upstream or another host answer for `#N`.
     for (name, origin, upstream) in [
         ("plain", "git@gitlab.com:grp/proj.git", None),
         ("fqdn", "git@gitlab.com.:grp/proj.git", None),
@@ -79,44 +192,15 @@ fn a_foreign_remote_never_reaches_a_transport() {
             "https://gitlab.com",
             Some("https://github.com/acme/app.git"),
         ),
+        (
+            "scp-double-slash",
+            "git@gitlab.com://mirror.example/team/app.git",
+            None,
+        ),
     ] {
-        let dir = std::env::temp_dir().join(format!(
-            "todo-by-foreign-remote-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        let (bin, repo) = (dir.join("bin"), dir.join("repo"));
-        fs::create_dir_all(&bin).expect("bin dir");
-        fs::create_dir_all(&repo).expect("repo dir");
-        let (global_config, log) = (dir.join("gitconfig"), dir.join("calls.log"));
-        fs::write(&global_config, "").expect("empty git config");
-        fake_transports(&bin, &log);
-        let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        )))
-        .expect("PATH");
-
-        let mut setup = vec![vec!["init", "-q"], vec!["remote", "add", "origin", origin]];
-        if let Some(upstream) = upstream {
-            setup.push(vec!["remote", "add", "upstream", upstream]);
-        }
-        for args in &setup {
-            let mut git = Command::new("git");
-            git.args(args).current_dir(&repo);
-            isolated(&mut git, &global_config);
-            assert!(git.status().expect("run git").success(), "git {args:?}");
-        }
-        fs::write(repo.join("a.rs"), FIXTURE).expect("fixture");
-
-        let mut todo_by = Command::new(env!("CARGO_BIN_EXE_todo-by"));
-        todo_by
-            .args(["--online", "--format", "json"])
-            .current_dir(&repo)
-            .env("PATH", path);
-        isolated(&mut todo_by, &global_config);
-        let out = todo_by.output().expect("run todo-by");
-        let calls = fs::read_to_string(&log).unwrap_or_default();
-        let _ = fs::remove_dir_all(&dir);
+        let mut remotes = vec![("origin", origin)];
+        remotes.extend(upstream.map(|url| ("upstream", url)));
+        let (out, calls) = Checkout::new(name, &remotes, FIXTURE).run();
 
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -127,7 +211,44 @@ fn a_foreign_remote_never_reaches_a_transport() {
             "{name}: {stdout}"
         );
         assert!(stdout.contains("#N cannot be checked"), "{name}: {stdout}");
+        // `repo` names github.com only, so it is offered only for that.
+        assert!(
+            stdout.contains("or, for a github.com repository, set repo"),
+            "{name}: {stdout}"
+        );
         assert!(stdout.contains("Codeberg issues"), "{name}: {stdout}");
         assert!(calls.is_empty(), "{name}: transport called:\n{calls}");
+    }
+}
+
+#[test]
+fn a_foreign_upstream_does_not_cost_the_origin_its_trust() {
+    // The foreign upstream rules out bare `#N`, but the origin's host is
+    // still this checkout's own, so a link to it keeps the token.
+    let fixture = concat!(
+        "// todo-",
+        "by #5 bare reference\n",
+        "// todo-",
+        "by https://ghe.example/team/app/issues/5 own host\n",
+    );
+    let checkout = Checkout::new(
+        "trust",
+        &[
+            ("origin", "https://ghe.example/team/app.git"),
+            ("upstream", "https://gitlab.com/team_ops/app.git"),
+        ],
+        fixture,
+    );
+    let (out, calls) = checkout.run();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("#N cannot be checked"), "{stdout}");
+    if SPY {
+        let requests: Vec<&str> = calls.lines().filter(|l| l.contains("graphql")).collect();
+        assert_eq!(requests.len(), 1, "{calls}");
+        assert!(
+            requests[0].starts_with("gh token=set ")
+                && requests[0].contains("--hostname ghe.example"),
+            "{calls}"
+        );
     }
 }
