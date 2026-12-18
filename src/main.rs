@@ -1000,9 +1000,10 @@ fn main() -> ExitCode {
         note!("{notice}");
     }
 
+    let env_format = std::env::var("TODO_BY_FORMAT").ok();
     let format = match resolve_format(
         cli.format,
-        std::env::var("TODO_BY_FORMAT").ok().as_deref(),
+        env_format.as_deref(),
         std::env::var("GITHUB_ACTIONS").ok().as_deref(),
     ) {
         Ok(f) => f,
@@ -1017,7 +1018,7 @@ fn main() -> ExitCode {
     if cli.all && format == Format::Github && !cli.files && !cli.dump_config {
         let source = if cli.format.is_some() {
             ""
-        } else if std::env::var_os("TODO_BY_FORMAT").is_some() {
+        } else if env_format.is_some() {
             " (from TODO_BY_FORMAT)"
         } else {
             " (auto-selected in GitHub Actions)"

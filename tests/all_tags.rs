@@ -23,6 +23,9 @@ fn tree(name: &str, contents: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("temp dir");
     fs::write(dir.join("a.rs"), contents).expect("fixture file");
+    // Config discovery stops at the first todo-by.toml, so an empty one
+    // keeps an ancestor's (a version-cmd, say) out of the run.
+    fs::write(dir.join("todo-by.toml"), "").expect("fixture config");
     dir
 }
 
@@ -117,9 +120,20 @@ fn text_interleaves_tags_with_findings_and_counts_both() {
 #[test]
 fn an_unknown_current_version_keeps_its_tags_unchecked_and_still_fails() {
     let dir = tree("unchecked", PENDING);
-    let out = run(&["--all", "--format", "json"], &dir, &[]);
-    // No git repository and no version source: the same exit 2 as
-    // without --all, but the version tag is listed rather than dropped.
+    // An unparseable version takes the same path as a missing one without
+    // asking git, which would answer from any repository enclosing the
+    // temp dir. Exit 2 as without --all, but the tag is listed, not dropped.
+    let out = run(
+        &[
+            "--all",
+            "--format",
+            "json",
+            "--current-version",
+            "not-a-version",
+        ],
+        &dir,
+        &[],
+    );
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     let records = stdout(&out);
     assert!(
