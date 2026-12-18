@@ -3,7 +3,7 @@
 ```console
 todo-by                         # scan the current directory
 todo-by src tests               # scan specific paths
-git diff | todo-by -            # scan stdin as a single file
+git show :app.ts | todo-by -    # scan stdin as a single file (here, the staged app.ts)
 todo-by --warn 14               # also warn about tags due within 14 days
 todo-by --online                # also check issue tags against GitHub
 todo-by --offline               # never check issue tags, overriding the config
@@ -15,6 +15,18 @@ todo-by --dump-config           # print the effective config and its sources, th
 ```
 
 `todo-by --help` lists every option.
+
+## Scanning only changed files
+
+Pass the files a branch changed as paths:
+
+```console
+git diff --name-only -z --diff-filter=d origin/main... | xargs -0 -r todo-by
+```
+
+`--diff-filter=d` skips deleted files, and `-r` stops xargs from running `todo-by` with no paths, which would scan the whole directory. A path named this way is scanned even if `.gitignore` or `exclude` would skip it. xargs reports any failure of `todo-by` as exit code `123`, so findings and errors look the same to the caller.
+
+Don't pipe the diff itself (`git diff | todo-by -`). Line numbers then point into the diff rather than the files, and removed lines are scanned too, so deleting an overdue tag reports it as overdue.
 
 ## Output formats
 
