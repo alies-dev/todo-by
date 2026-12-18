@@ -63,11 +63,10 @@ fn tree(name: &str, files: usize, contents: &str) -> PathBuf {
 /// A run that answers to its arguments and nothing else.
 ///
 /// The environment decides a great deal here: `GITHUB_ACTIONS` alone
-/// switches the output format to workflow commands, which have no summary
-/// line, and the tests run inside CI as often as outside it. The working
-/// directory matters too, since a `todo-by.toml` anywhere above it would
-/// be loaded. Both are pinned so a test measures the code and not the
-/// machine it runs on.
+/// switches the output format to workflow commands, and the tests run
+/// inside CI as often as outside it. The working directory matters too,
+/// since a `todo-by.toml` anywhere above it would be loaded. Both are
+/// pinned so a test measures the code and not the machine it runs on.
 fn todo_by(args: &[&str], dir: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_todo-by"));
     cmd.args(args)
@@ -132,15 +131,16 @@ fn findings_into_a_closed_pipe_keep_their_exit_code() {
 
 #[test]
 fn workflow_commands_into_a_closed_pipe_keep_their_exit_code() {
-    // The format CI itself runs under, and the one arm of `render` with no
-    // summary of its own. Nothing about a closed reader changes here
-    // either: a job that scanned overdue tags still fails.
+    // The format CI itself runs under. Nothing about a closed reader
+    // changes here either: a job that scanned overdue tags still fails.
     let dir = tree("github", 3000, OVERDUE_TAG);
     let (code, stderr) = run_and_stop_reading(&["--format", "github"], &dir);
     let _ = fs::remove_dir_all(&dir);
 
     assert!(!stderr.contains("panicked"), "stderr: {stderr}");
     assert_eq!(code, Some(1), "stderr: {stderr}");
+    // Same count as text, on stderr, so the job log shows it.
+    assert!(stderr.contains("3000 findings"), "stderr: {stderr}");
 }
 
 #[test]
