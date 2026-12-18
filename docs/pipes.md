@@ -165,7 +165,7 @@ pre-commit builds the binary with Cargo the first time, so the machine needs a R
 
 ## 5. Job summary table
 
-The job log lists findings among other output. This step also writes every finding as a table to the run's summary page. It needs the install step from above and a checkout with `fetch-depth: 0`.
+The job log lists findings among other output. This step prints every finding as a table, both in the log and on the run's summary page. It needs the install step from above and a checkout with `fetch-depth: 0`.
 
 ```yaml
       - name: Scan for due tags
@@ -173,19 +173,20 @@ The job log lists findings among other output. This step also writes every findi
           status=0
           findings=$(mktemp)
           todo-by --warn 14 --format json > "$findings" || status=$?
-          rows=$(jq -r 'select(.type == "finding") | [
-              "`\(.path | ltrimstr("./")):\(.line)`",
+          rows=$(jq -r 'def cell: gsub("[\r\n]+"; " ") | gsub("\\|"; "\\|");
+            select(.type == "finding") | [
+              "`\((.path | ltrimstr("./") | cell)):\(.line)`",
               .severity,
-              (.text | gsub("\\|"; "\\|")),
+              (.text | cell),
               (if .url then "[link](\(.url))" else "" end)
             ] | "| " + join(" | ") + " |"' "$findings")
           if [ -n "$rows" ]; then
             printf '### todo-by\n\n| Location | Severity | Reason | Link |\n| --- | --- | --- | --- |\n%s\n' \
-              "$rows" >> "$GITHUB_STEP_SUMMARY"
+              "$rows" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
 ```
 
-`todo-by` runs without `--exit-zero`, and `|| status=$?` keeps its exit code through the table step: the job fails with `1` on error findings and with `2` on a broken scan (bad config, unreadable tree), and warnings alone exit `0`. The script has no pipe from `todo-by`, so it behaves the same under both GitHub shells: a step without `shell:` runs `bash -e {0}`, while `shell: bash` adds `-o pipefail`. The `||` is what stops `-e` from ending the step before the table is written. The `json` format writes the `url` key only on `issue-closed` findings, so that is the only row with a link. A `|` in a tag's message is escaped to `\|` so it stays in its cell. When nothing is found, or the scan fails before reporting, nothing is written to the summary. Add `--online` to also list closed issue references.
+`todo-by` runs without `--exit-zero`, and `|| status=$?` keeps its exit code through the table step: the job fails with `1` on error findings and with `2` on a broken scan (bad config, unreadable tree), and warnings alone exit `0`. The script has no pipe from `todo-by`, so it behaves the same under both GitHub shells: a step without `shell:` runs `bash -e {0}`, while `shell: bash` adds `-o pipefail`. The `||` is what stops `-e` from ending the step before the table is written. The `json` format writes the `url` key only on `issue-closed` findings, so that is the only row with a link. A `|` in a path or message is escaped to `\|` so it stays in its cell, and a line break in either becomes a space so it cannot start a new row. When nothing is found, or the scan fails before reporting, nothing is written to the summary. To also list closed issue references, add `--online`, `GH_TOKEN: ${{ github.token }}` in the step's `env`, and `issues: read` in the job's `permissions` (plus `pull-requests: read` for pull request references), as in recipe 2.
 
-The script ran locally under both `bash -e` and `bash -eo pipefail` with a temporary `GITHUB_STEP_SUMMARY`: findings with a `|` in a message, a warning only run (exit `0`), no findings, and a nonexistent path (exit `2`). The link column was checked with a stub that prints an `issue-closed` record in the shape the real binary emits, because `--online` was not run. The workflow and the summary page were not run.
+The script ran locally under both `bash -e` and `bash -eo pipefail` with a temporary `GITHUB_STEP_SUMMARY`: findings with a `|` in a message and in a path, a warning only run (exit `0`), no findings, and a nonexistent path (exit `2`). The link column and the line break handling were checked with a stub that prints an `issue-closed` record in the shape the real binary emits, because `--online` was not run. The workflow and the summary page were not run.
