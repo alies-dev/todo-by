@@ -375,11 +375,7 @@ fn render_json_tag(f: &Finding, today: Date, current_version: Option<&str>) -> S
             )
         }
         Kind::IssueOpen { .. } => ("issue", "open", format!("\"reference\":\"{written}\"")),
-        Kind::IssuePending { .. } => (
-            "issue",
-            "unchecked",
-            format!("\"reference\":\"{written}\""),
-        ),
+        Kind::IssuePending { .. } => ("issue", "unchecked", format!("\"reference\":\"{written}\"")),
         _ => unreachable!("findings render via render_json_finding"),
     };
     let text = text_body(&reason(&f.kind, today, current_version), &f.message);
