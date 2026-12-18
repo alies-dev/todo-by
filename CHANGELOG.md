@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
 ### Added
 
 - Every JSON finding gains three keys after `message`: `severity` (`warning` for a deadline due soon, `error` otherwise, the same split that picks `::warning` or `::error` and decides whether findings exit 1), `trigger` (the trigger exactly as written, whatever its kind), and `text` (the text format line without its `path:line: ` prefix and without color). A consumer no longer has to rebuild the human-readable line or know which key holds the trigger for each kind. Existing keys keep their names, order and bytes.
@@ -112,7 +114,8 @@ Initial release.
 - Exit codes: 0 clean, 1 findings, 2 error.
 - `--today` to override the clock for testing and dry runs.
 
-[Unreleased]: https://github.com/alies-dev/todo-by/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/alies-dev/todo-by/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/alies-dev/todo-by/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/alies-dev/todo-by/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/alies-dev/todo-by/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/alies-dev/todo-by/compare/v0.2.1...v0.3.0
