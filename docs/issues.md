@@ -15,11 +15,14 @@ A tag can fire once a GitHub issue or pull request closes.
 | `.../issues/123#issuecomment-456` | a comment permalink; fragment and query are ignored |
 | `owner/repo#123` | rejected, quoting the exact URL to write instead |
 | `repo#123`, `GH-123`, `#12x` | rejected, naming the accepted spelling |
-| `.../-/issues/5`, `.../-/merge_requests/5`, `.../-/work_items/5`, with `-` directly before the route and any page after the number (`.../-/merge_requests/5/diffs`) | a GitLab link on any host: rejected as unsupported, never sent anywhere |
-| `.../browse/KEY-5` ending the path; `.../o/r/pulls/5` and `.../o/r/pull-requests/5`, with at most one page after the number (`/files`, `/overview`) | a Jira, Gitea or Forgejo, or Bitbucket link, on any host but github.com: the same |
+| `.../-/issues/5`, `.../-/merge_requests/5`, `.../-/work_items/5`, with `-` directly before the route and any page after the number (`.../-/merge_requests/5/diffs`) | a GitLab link, on any host but github.com: rejected as unsupported, never sent anywhere |
+| `.../browse/KEY-5` ending the path | a Jira link, on any host but github.com and the three below: the same |
+| `.../o/r/pulls/5`, `.../o/r/pull-requests/5`, with at most one page after the number (`/files`, `/overview`) | a Gitea or Forgejo, or Bitbucket link, on any host but github.com: the same |
 | `https://gitlab.com/o/r/issues/5` | on gitlab.com, codeberg.org or bitbucket.org (any port), an `issues`, `pull`, `pulls`, `pull-requests`, `merge_requests` or `work_items` segment followed by a number: the same, named precisely right after owner/repo and as a link to that tracker anywhere else in the path |
 | `https://github.com/o/r/pulls/5` | rejected, quoting the `/pull/5` URL to write instead; only right after owner/repo, since anywhere else `pulls` is a directory |
 | `.../-/r/issues/5` | rejected: no GitHub owner or repository is named `-` |
+
+Two exceptions keep these rules from catching GitHub's own links, on any host but the three named above. A valid GitHub reference ending the path wins, since a GitHub Enterprise subpath may itself contain `-/issues/12`. And a route behind a `blob`, `tree` or `raw` segment is a file path, so it stays prose.
 
 ## The marker
 
@@ -66,7 +69,7 @@ There is no HTTP client inside `todo-by`. It shells out, which is what keeps the
 
 **An environment token only ever reaches a host this checkout named.** A tag names its own host and a tag is repository content, so a comment reading `todo-by https://evil.example/o/r/issues/1` must not be able to make a CI run hand `$GITHUB_TOKEN` to whatever host it names.
 
-Two rules enforce that. curl is used only for github.com, so the `Authorization` header cannot go anywhere else. And `gh`, which reads `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` out of the environment on its own, gets all four removed from its environment unless the host is github.com or the host your git remote points at. `gh` then falls back to its per-host keyring, or fails closed. Your own GitHub Enterprise instance keeps working, because it is the one your remote names.
+Two rules enforce that. curl is used only for github.com, so the `Authorization` header cannot go anywhere else. And `gh`, which reads `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` out of the environment on its own, gets all four removed from its environment unless the host is github.com or the host of your `origin` or `upstream` remote. A remote on gitlab.com, codeberg.org or bitbucket.org is never trusted. `gh` then falls back to its per-host keyring, or fails closed. Your own GitHub Enterprise instance keeps working, because it is the one your remote names.
 
 `--hostname` is always passed to `gh`, github.com included, since a `GH_HOST` in the environment would otherwise redirect every `#123` to an enterprise instance.
 
@@ -86,7 +89,7 @@ References are batched into one GraphQL request per host (up to 100 at a time), 
 
 The bare form reads `origin`, or `upstream` when there is no `origin`. Two remotes that disagree, the usual fork checkout, are reported rather than guessed at, since picking one silently would resolve `#123` against somebody else's tracker. Settle it with `repo = "owner/name"` in the config, which skips remote inference entirely. That key is github.com only, so on another host write the references as URLs.
 
-A remote on gitlab.com, codeberg.org or bitbucket.org (or the `altssh.` hosts GitLab and Bitbucket serve ssh from) is not a GitHub host, so with `--online`, `#123` there is reported rather than sent anywhere. That holds when either `origin` or `upstream` is such a remote, whatever its repository path. Write the GitHub issue URL instead, or set `repo` to the GitHub repository it means. The remote is only read with `--online`, so offline the reference is counted as not checked like any other.
+A remote on gitlab.com, codeberg.org or bitbucket.org (or the `altssh.` hosts GitLab and Bitbucket serve ssh from) is not a GitHub host, so with `--online`, `#123` there is reported rather than sent anywhere. That holds when either `origin` or `upstream` is such a remote, whatever its repository path. Write the full issue URL instead, or, for a github.com repository, set `repo` to the repository it means. The remote is only read with `--online`, so offline the reference is counted as not checked like any other.
 
 ## Failures
 
