@@ -32,9 +32,15 @@ Don't pipe the diff itself (`git diff | todo-by -`). Line numbers then point int
 
 | `--format` | Output |
 |---|---|
-| `text` | `path:line: reason: message`, the default outside GitHub Actions |
+| `text` | `path:line: reason: message` (`path:line: reason` when the tag has no message), the default outside GitHub Actions |
 | `github` | `::error` and `::warning` annotations, auto-selected inside GitHub Actions |
-| `json` | JSON Lines, one object per finding |
+| `json` | JSON Lines, one object per finding, then a summary object |
+
+Every JSON finding carries, after `message`:
+
+- `severity`: `warning` for a deadline that is due soon, `error` for everything else (the same split as `::warning` and `::error`, and only `error` fails the run)
+- `trigger`: the trigger exactly as written in the tag
+- `text`: what text output prints after `path:line: `, without color
 
 `--color auto|always|never` controls color in text output.
 
