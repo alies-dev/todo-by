@@ -353,17 +353,17 @@ fn render_json_finding(f: &Finding, today: Date, current_version: Option<&str>) 
 /// A finding record's layout without `severity`, and with `status` after
 /// `kind`, which names the trigger form rather than an outcome.
 fn render_json_tag(f: &Finding, today: Date, current_version: Option<&str>) -> String {
+    let written = escape_json(trigger(&f.kind));
     let (kind, status, fields) = match &f.kind {
-        Kind::DatePending { written, deadline } => (
+        Kind::DatePending { deadline, .. } => (
             "date",
             "pending",
             format!(
-                "\"date\":\"{}\",\"deadline\":\"{deadline}\",\"days_until_due\":{}",
-                escape_json(written),
+                "\"date\":\"{written}\",\"deadline\":\"{deadline}\",\"days_until_due\":{}",
                 days_between(today, *deadline)
             ),
         ),
-        Kind::VersionPending { written, .. } => {
+        Kind::VersionPending { .. } => {
             let (status, current) = match current_version {
                 Some(v) => ("pending", format!("\"{}\"", escape_json(v))),
                 None => ("unchecked", "null".to_string()),
@@ -371,32 +371,24 @@ fn render_json_tag(f: &Finding, today: Date, current_version: Option<&str>) -> S
             (
                 "version",
                 status,
-                format!(
-                    "\"constraint\":\"{}\",\"current_version\":{current}",
-                    escape_json(written)
-                ),
+                format!("\"constraint\":\"{written}\",\"current_version\":{current}"),
             )
         }
-        Kind::IssueOpen { written } => (
-            "issue",
-            "open",
-            format!("\"reference\":\"{}\"", escape_json(written)),
-        ),
-        Kind::IssuePending { written, .. } => (
+        Kind::IssueOpen { .. } => ("issue", "open", format!("\"reference\":\"{written}\"")),
+        Kind::IssuePending { .. } => (
             "issue",
             "unchecked",
-            format!("\"reference\":\"{}\"", escape_json(written)),
+            format!("\"reference\":\"{written}\""),
         ),
         _ => unreachable!("findings render via render_json_finding"),
     };
     let text = text_body(&reason(&f.kind, today, current_version), &f.message);
     format!(
         "{{\"type\":\"tag\",\"kind\":\"{kind}\",\"status\":\"{status}\",\"path\":\"{}\",\
-         \"line\":{},{fields},\"message\":\"{}\",\"trigger\":\"{}\",\"text\":\"{}\"}}",
+         \"line\":{},{fields},\"message\":\"{}\",\"trigger\":\"{written}\",\"text\":\"{}\"}}",
         escape_json(&f.file),
         f.line,
         escape_json(&f.message),
-        escape_json(trigger(&f.kind)),
         escape_json(&text)
     )
 }

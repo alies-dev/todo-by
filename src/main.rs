@@ -881,10 +881,7 @@ fn walk_builder(roots: &[PathBuf], overrides: Option<Override>) -> Option<WalkBu
 fn scan_roots(
     roots: &[PathBuf],
     overrides: Option<Override>,
-    today: Date,
-    warn_until: Option<Date>,
-    tags: &[String],
-    all: bool,
+    ctx: &ScanCtx,
 ) -> (Vec<Finding>, bool) {
     let Some(builder) = walk_builder(roots, overrides) else {
         return (Vec::new(), false);
@@ -899,14 +896,8 @@ fn scan_roots(
             match entry {
                 Ok(entry) => {
                     if entry.file_type().is_some_and(|t| t.is_file()) {
-                        let ctx = ScanCtx {
-                            today,
-                            warn_until,
-                            tags,
-                            all,
-                        };
                         let mut local = Vec::new();
-                        if let Err(err) = scanner::scan_file(entry.path(), &ctx, &mut local) {
+                        if let Err(err) = scanner::scan_file(entry.path(), ctx, &mut local) {
                             note!("{}: {err}", entry.path().display());
                             io_error.store(true, Ordering::Relaxed);
                         }
@@ -1150,8 +1141,13 @@ fn main() -> ExitCode {
     }
 
     had_error = had_error || nothing_left_to_read(&fs_paths, has_stdin);
-    let (mut findings, walk_error) =
-        scan_roots(&fs_paths, overrides, today, warn_until, &cfg.tags, cli.all);
+    let ctx = ScanCtx {
+        today,
+        warn_until,
+        tags: &cfg.tags,
+        all: cli.all,
+    };
+    let (mut findings, walk_error) = scan_roots(&fs_paths, overrides, &ctx);
     had_error = had_error || walk_error;
 
     if has_stdin {
@@ -1159,12 +1155,6 @@ fn main() -> ExitCode {
         // invalid UTF-8 scans lossily rather than aborting with an I/O
         // error, and `cat big.bin | todo-by -` is classified from its
         // prefix instead of being held whole first.
-        let ctx = ScanCtx {
-            today,
-            warn_until,
-            tags: &cfg.tags,
-            all: cli.all,
-        };
         let stdin = std::io::stdin();
         if let Err(err) = scanner::scan_reader("<stdin>", &mut stdin.lock(), &ctx, &mut findings) {
             note!("<stdin>: {err}");
@@ -2040,9 +2030,14 @@ mod tests {
     }
 
     fn scanned(roots: &[PathBuf], root: &Path, overrides: Option<Override>) -> Vec<String> {
-        let today = Date::parse_full("2999-01-01").unwrap();
         let tags = vec!["todo-by".to_string()];
-        let (findings, had_error) = scan_roots(roots, overrides, today, None, &tags, false);
+        let ctx = ScanCtx {
+            today: Date::parse_full("2999-01-01").unwrap(),
+            warn_until: None,
+            tags: &tags,
+            all: false,
+        };
+        let (findings, had_error) = scan_roots(roots, overrides, &ctx);
         assert!(!had_error, "scan reported an I/O error");
         relative_to(root, findings.into_iter().map(|f| f.file))
     }

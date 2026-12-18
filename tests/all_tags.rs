@@ -31,11 +31,12 @@ fn tree(name: &str, contents: &str) -> PathBuf {
 
 /// Pinned to its arguments, like `closed_reader.rs`: `GITHUB_ACTIONS`
 /// alone would switch the format, and the cwd decides which config loads.
+/// The fixture is named relative to that cwd, so paths print as `a.rs`.
 fn run(args: &[&str], dir: &Path, env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_todo-by"));
     cmd.args(["--today", "2998-01-01", "--offline", "--color", "never"])
         .args(args)
-        .arg(dir)
+        .arg("a.rs")
         .current_dir(dir)
         .env_remove("GITHUB_ACTIONS")
         .env_remove("TODO_BY_FORMAT")
@@ -56,7 +57,6 @@ fn stderr(out: &Output) -> String {
 #[test]
 fn json_lists_every_pending_tag_and_exits_zero() {
     let dir = tree("json", PENDING);
-    let path = dir.join("a.rs").display().to_string().replace('\\', "\\\\");
     let out = run(
         &["--all", "--format", "json", "--current-version", "1.0"],
         &dir,
@@ -65,12 +65,10 @@ fn json_lists_every_pending_tag_and_exits_zero() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(
         stdout(&out),
-        format!(
-            "{{\"type\":\"tag\",\"kind\":\"date\",\"status\":\"pending\",\"path\":\"{path}\",\"line\":1,\"date\":\"2998-01\",\"deadline\":\"2998-01-31\",\"days_until_due\":30,\"message\":\"plan the migration\",\"trigger\":\"2998-01\",\"text\":\"pending until 2998-01-31 (in 30 days): plan the migration\"}}\n\
-             {{\"type\":\"tag\",\"kind\":\"version\",\"status\":\"pending\",\"path\":\"{path}\",\"line\":2,\"constraint\":\">=v9.0\",\"current_version\":\"1.0\",\"message\":\"drop the shim\",\"trigger\":\">=v9.0\",\"text\":\"pending until >=v9.0 (current 1.0): drop the shim\"}}\n\
-             {{\"type\":\"tag\",\"kind\":\"issue\",\"status\":\"unchecked\",\"path\":\"{path}\",\"line\":3,\"reference\":\"#12\",\"message\":\"close with the issue\",\"trigger\":\"#12\",\"text\":\"#12 not checked: close with the issue\"}}\n\
-             {{\"type\":\"summary\",\"findings\":0,\"warnings\":0,\"tags\":3}}\n"
-        )
+        "{\"type\":\"tag\",\"kind\":\"date\",\"status\":\"pending\",\"path\":\"a.rs\",\"line\":1,\"date\":\"2998-01\",\"deadline\":\"2998-01-31\",\"days_until_due\":30,\"message\":\"plan the migration\",\"trigger\":\"2998-01\",\"text\":\"pending until 2998-01-31 (in 30 days): plan the migration\"}\n\
+         {\"type\":\"tag\",\"kind\":\"version\",\"status\":\"pending\",\"path\":\"a.rs\",\"line\":2,\"constraint\":\">=v9.0\",\"current_version\":\"1.0\",\"message\":\"drop the shim\",\"trigger\":\">=v9.0\",\"text\":\"pending until >=v9.0 (current 1.0): drop the shim\"}\n\
+         {\"type\":\"tag\",\"kind\":\"issue\",\"status\":\"unchecked\",\"path\":\"a.rs\",\"line\":3,\"reference\":\"#12\",\"message\":\"close with the issue\",\"trigger\":\"#12\",\"text\":\"#12 not checked: close with the issue\"}\n\
+         {\"type\":\"summary\",\"findings\":0,\"warnings\":0,\"tags\":3}\n"
     );
     // --all does not imply --online: the note still says so.
     assert!(
@@ -96,18 +94,15 @@ fn without_all_the_same_tree_reports_nothing() {
 #[test]
 fn text_interleaves_tags_with_findings_and_counts_both() {
     let dir = tree("text", &format!("{OVERDUE}{PENDING}"));
-    let path = dir.join("a.rs").display().to_string();
     let out = run(&["--all", "--current-version", "1.0"], &dir, &[]);
     // The overdue tag alone decides the exit code.
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert_eq!(
         stdout(&out),
-        format!(
-            "{path}:1: overdue since 2000-01-01: expired\n\
-             {path}:2: pending until 2998-01-31 (in 30 days): plan the migration\n\
-             {path}:3: pending until >=v9.0 (current 1.0): drop the shim\n\
-             {path}:4: #12 not checked: close with the issue\n"
-        )
+        "a.rs:1: overdue since 2000-01-01: expired\n\
+         a.rs:2: pending until 2998-01-31 (in 30 days): plan the migration\n\
+         a.rs:3: pending until >=v9.0 (current 1.0): drop the shim\n\
+         a.rs:4: #12 not checked: close with the issue\n"
     );
     assert!(
         stderr(&out).ends_with("1 finding, 3 tags\n"),
