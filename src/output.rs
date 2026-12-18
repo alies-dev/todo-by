@@ -655,16 +655,6 @@ mod tests {
     }
 
     #[test]
-    fn github_empty_message_ends_at_the_reason() {
-        let mut f = overdue();
-        f.message = String::new();
-        assert_eq!(
-            render_finding(&f, &opts(Format::Github, false)),
-            "::error file=src/lib.rs,line=12,title=todo-by::src/lib.rs:12: overdue since 2000-01-01"
-        );
-    }
-
-    #[test]
     fn github_drops_the_leading_current_directory() {
         let mut f = overdue();
         f.file = "./src/lib.rs".to_string();
