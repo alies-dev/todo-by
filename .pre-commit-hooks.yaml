@@ -1,6 +1,6 @@
 - id: todo-by
   name: todo-by
-  description: Fail on overdue TODO and FIXME tags
+  description: Fail on due todo-by tags (dates, versions, and closed GitHub issues or pull requests when online)
   entry: todo-by
   language: rust
   types: [text]

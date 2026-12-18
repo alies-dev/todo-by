@@ -2,7 +2,27 @@
 
 `--format json` prints one object per finding, then a summary (see [Usage](usage.md)). Each finding carries `path`, `line`, `kind`, `message`, `severity` (`error` or `warning`), `trigger`, and `text` (the text format line without its `path:line: ` prefix). Paths start with `./` when you scan the current directory. The recipes below turn that stream into review comments, issues, release notes, and a commit hook.
 
-Every shell part below was run against a throwaway repository, and each recipe says what could not be run. They assume `todo-by` is already on `PATH` (see [CI](ci.md) for a checksum verified download) and `jq` is available, as it is on GitHub's runners.
+Every shell part below was run against a throwaway repository, and each recipe says what could not be run. They assume `jq` is available, as it is on GitHub's runners.
+
+**The JSON recipes need the first release after 0.5.0.** Findings in 0.5.0 end at `message`, and `severity`, `trigger`, and `text` arrive in the release after it (see the [changelog](https://github.com/alies-dev/todo-by/blob/main/CHANGELOG.md)). Recipes 1 and 2 read those keys, so install that release or a newer one. Recipe 3 reads only fields that 0.5.0 already has, and the pre-commit hook ships in that same later release.
+
+The workflows below call `todo-by` by name, so the install step from [CI](ci.md) has to put its directory on `PATH` for later steps. Replace the two values with the release you want and the checksum from its `sha256.sum`:
+
+```yaml
+      - name: Install todo-by
+        env:
+          TODOBY_VERSION: vX.Y.Z
+          TODOBY_SHA256: sha256 of the asset, from the release's sha256.sum
+        run: |
+          ASSET="todo-by-cli-x86_64-unknown-linux-musl.tar.xz"
+          curl --proto '=https' --tlsv1.2 -sSfL \
+            "https://github.com/alies-dev/todo-by/releases/download/${TODOBY_VERSION}/${ASSET}" -o /tmp/todo-by.tar.xz
+          echo "${TODOBY_SHA256}  /tmp/todo-by.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/todo-by.tar.xz -C /tmp
+          echo "/tmp/todo-by-cli-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+```
+
+Both workflows check out with `fetch-depth: 0`. A shallow checkout has no tags, so the default version source (`git describe`, see [Version triggers](versions.md)) fails with exit 2 in any project that has version tags. If you set the version some other way (`--current-version`, `TODO_BY_VERSION`, `version-cmd`), the default depth is enough.
 
 ## 1. Review comments on added lines (reviewdog)
 
@@ -21,8 +41,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # reviewdog filters on the pull request's own line numbers, not the merge commit's
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
       - uses: reviewdog/action-setup@v1
-      # install todo-by here, as in docs/ci.md
+      # the "Install todo-by" step from above goes here
       - name: Comment on added tags
         env:
           REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -63,7 +87,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # install todo-by here, as in docs/ci.md
+        with:
+          fetch-depth: 0
+      # the "Install todo-by" step from above goes here
       - name: Update the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,23 +98,23 @@ jobs:
           todo-by --online --warn 14 --format json --exit-zero > findings.jsonl
           jq -r 'select(.type == "finding") | "- `\(.path | ltrimstr("./")):\(.line)`: \(.text)"' \
             findings.jsonl > body.md
-          title="todo-by: chores that are due"
-          number=$(gh issue list --state open --search "\"$title\" in:title" \
-            --json number --jq '.[0].number // empty')
+          export TITLE="todo-by: chores that are due"
+          number=$(gh issue list --state open --search "\"$TITLE\" in:title" \
+            --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
           if [ -s body.md ]; then
             if [ -n "$number" ]; then
               gh issue edit "$number" --body-file body.md
             else
-              gh issue create --title "$title" --body-file body.md
+              gh issue create --title "$TITLE" --body-file body.md
             fi
           elif [ -n "$number" ]; then
             gh issue close "$number" --comment "Nothing is due any more."
           fi
 ```
 
-`todo-by` writes to a file instead of a pipe and `set -e` is on, so an exit code `2` (bad config, rejected token, unreadable tree) fails the job instead of passing as "no findings". The `--online` checks need `issues: read`, which `issues: write` includes (add `pull-requests: read` for pull request references). The title search is a text match, so keep the title unique.
+`todo-by` writes to a file instead of a pipe and `set -e` is on, so an exit code `2` (bad config, rejected token, unreadable tree) fails the job instead of passing as "no findings". The `--online` checks need `issues: read`, which `issues: write` includes (add `pull-requests: read` for pull request references). The search only narrows the candidates, and the `jq` filter keeps an issue whose title is exactly `$TITLE`, so an unrelated issue with a similar title is never edited or closed.
 
-To post to Slack instead, replace the `gh` steps with a webhook call (`SLACK_WEBHOOK_URL` is a repository secret):
+To post to Slack instead, add `SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}` to the step's `env` (the script runs with `set -u`, so an unset variable fails the step) and replace everything after the `jq` call that writes `body.md` with a webhook call:
 
 ```sh
 if [ -s body.md ]; then
@@ -104,6 +130,7 @@ The shell part ran locally with a stub `gh` for the create, edit, and close bran
 Before tagging, ask which version tags the next version satisfies:
 
 ```sh
+set -o pipefail
 NEXT=2.0.0
 todo-by --current-version "$NEXT" --format json --exit-zero \
   | jq -r 'select(.kind == "version-reached") | "\(.path | ltrimstr("./")):\(.line): \(.message)"'
@@ -113,7 +140,7 @@ todo-by --current-version "$NEXT" --format json --exit-zero \
 shim.ts:1: remove the 1.x config migration
 ```
 
-`--current-version` overrides every other source, so nothing needs to be tagged yet. Without the `jq` filter the report also lists date tags and other findings that are already due, which are the chores the release does not cause. Drop `--exit-zero` if you want the exit code to gate on any finding at all.
+`--current-version` overrides every other source, so nothing needs to be tagged yet. Without the `jq` filter the report also lists date tags and other findings that are already due, which are the chores the release does not cause. `pipefail` matters here: without it the pipeline returns `jq`'s status and hides a failed scan (exit `2`). With `--exit-zero` only exit `2` fails the pipeline. Drop `--exit-zero` to make error findings fail it too (exit `1`); warnings alone still exit `0`.
 
 ## 4. pre-commit
 
