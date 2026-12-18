@@ -2,7 +2,7 @@
 
 `--format json` prints one object per finding, then a summary (see [Usage](usage.md)). Each finding carries `path`, `line`, `kind`, `message`, `severity` (`error` or `warning`), `trigger`, and `text` (the text format line without its `path:line: ` prefix). Paths start with `./` when you scan the current directory. The recipes below turn that stream into review comments, issues, release notes, and a commit hook.
 
-Every shell part below was run against a throwaway repository, and each recipe says what could not be run. They assume `jq` is available, as it is on GitHub's runners.
+The shell scripts of the four recipes below were run against a throwaway repository, and each recipe says what could not be run. The install step below was not run. They assume `jq` is available, as it is on GitHub's runners.
 
 **The JSON recipes need the first release after 0.5.0.** Findings in 0.5.0 end at `message`, and `severity`, `trigger`, and `text` arrive in the release after it (see the [changelog](https://github.com/alies-dev/todo-by/blob/main/CHANGELOG.md)). Recipes 1 and 2 read those keys, so install that release or a newer one. Recipe 3 reads only fields that 0.5.0 already has, and the pre-commit hook ships in that same later release.
 
@@ -22,7 +22,7 @@ The workflows below call `todo-by` by name, so the install step from [CI](ci.md)
           echo "/tmp/todo-by-cli-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
 ```
 
-Both workflows check out with `fetch-depth: 0`. A shallow checkout has no tags, so the default version source (`git describe`, see [Version triggers](versions.md)) fails with exit 2 in any project that has version tags. If you set the version some other way (`--current-version`, `TODO_BY_VERSION`, `version-cmd`), the default depth is enough.
+Both workflows check out with `fetch-depth: 0`. A shallow checkout has no tags, so the default version source (`git describe`, see [Version triggers](versions.md)) fails with exit 2 in any project that has version tags. The default depth is enough only when the version comes from `--current-version`, `TODO_BY_VERSION`, or a `version-cmd` that does not read git history (`git describe --tags` still needs it).
 
 ## 1. Review comments on added lines (reviewdog)
 
