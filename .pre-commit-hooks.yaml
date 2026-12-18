@@ -1,0 +1,7 @@
+- id: todo-by
+  name: todo-by
+  description: Fail on overdue TODO and FIXME tags
+  entry: todo-by
+  language: rust
+  types: [text]
+  pass_filenames: true
