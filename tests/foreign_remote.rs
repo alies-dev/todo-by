@@ -280,6 +280,43 @@ fn a_hostless_remote_does_not_cost_the_other_its_trust() {
 }
 
 #[test]
+fn a_local_path_is_never_a_trusted_host() {
+    // Two Windows drive paths must not agree on a host named `c`.
+    let fixture = concat!("// todo-", "by https://c/o/r/issues/1 drive letter\n");
+    let checkout = Checkout::new(
+        "drive-letters",
+        &[("origin", "C:/mirror/app"), ("upstream", "C:/other/app")],
+        fixture,
+    );
+    let (_, calls) = checkout.run();
+    let request = the_request(&calls);
+    assert!(
+        request.starts_with("gh token= ") && request.ends_with("--hostname c"),
+        "{calls}"
+    );
+
+    // A local path with a colon in it names no host to disagree with.
+    let fixture = concat!(
+        "// todo-",
+        "by https://ghe.example/team/app/issues/5 own host\n",
+    );
+    let checkout = Checkout::new(
+        "path-with-colon",
+        &[
+            ("origin", "https://ghe.example/team/app.git"),
+            ("upstream", "/srv/git:mirror/app.git"),
+        ],
+        fixture,
+    );
+    let (_, calls) = checkout.run();
+    let request = the_request(&calls);
+    assert!(
+        request.starts_with("gh token=set ") && request.contains("--hostname ghe.example"),
+        "{calls}"
+    );
+}
+
+#[test]
 fn a_foreign_upstream_does_not_cost_the_origin_its_trust() {
     // The foreign upstream rules out bare `#N`, but the origin's host is
     // still this checkout's own, so a link to it keeps the token.

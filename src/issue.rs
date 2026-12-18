@@ -258,9 +258,8 @@ fn unusable_url(url: &str) -> Option<String> {
     // item, when `blob`, `tree` or `raw` comes before it with a ref in
     // between. Only after an owner and a repository: either may itself be
     // named `tree`.
-    let browsing = |at: usize| {
-        (2..at.saturating_sub(1)).any(|i| matches!(segments[i], "blob" | "tree" | "raw"))
-    };
+    let browse_from = (2..segments.len()).find(|&i| matches!(segments[i], "blob" | "tree" | "raw"));
+    let browsing = |at: usize| browse_from.is_some_and(|i| i + 1 < at);
     let github = normalize_host(host) == "github.com";
     let foreign = foreign_host(host);
     // `-` immediately followed by a route and a number is GitLab's, since
@@ -320,10 +319,9 @@ fn unusable_url(url: &str) -> Option<String> {
     match segments[..] {
         // github.com has no subpath, so its routes start right after
         // owner/repo; anywhere else `pulls` is just a directory name.
-        [owner, name, "pulls", number, ..] if github => Some(format!(
+        [owner, name, "pulls", number, ..] if github && digits(number) => Some(format!(
             "pull request URL {url:?} is misspelled (write \
-             https://github.com/{owner}/{name}/pull/{})",
-            parse_number(number)?
+             https://github.com/{owner}/{name}/pull/{number})"
         )),
         [.., "browse", key] if !github && !browsing(segments.len() - 2) => key
             .rsplit_once('-')
@@ -1236,7 +1234,9 @@ fn trusted_remote_host(dir: &Path) -> Option<String> {
     let mut hosts = ["origin", "upstream"].into_iter().filter_map(|name| {
         let url = remote_url(dir, name)?;
         let (host, _) = split_remote(&url)?;
-        (!host.is_empty() && foreign_host(host).is_none()).then(|| normalize_host(host))
+        let host = normalize_host(host);
+        // `valid_host` also refuses the empty host of a `file://` remote.
+        (valid_host(&host) && foreign_host(&host).is_none()).then_some(host)
     });
     let host = hosts.next()?;
     hosts.all(|other| other == host).then_some(host)
@@ -1309,7 +1309,18 @@ fn split_remote(url: &str) -> Option<(&str, &str)> {
             let rest = rest.split(['?', '#']).next()?;
             rest.split_once('/').unwrap_or((rest, ""))
         }
-        None => rest.split_once(':')?,
+        // git's own rule: scp-like syntax has no `/` before its colon, and a
+        // lone letter before it is a Windows drive. Either way it is a local
+        // path, which names no host.
+        None => match rest.split_once(':')? {
+            (authority, _)
+                if authority.contains(['/', '\\'])
+                    || (authority.len() == 1 && authority.as_bytes()[0].is_ascii_alphabetic()) =>
+            {
+                return None
+            }
+            split => split,
+        },
     };
     // User info belongs to the authority only: an `@` in the path read as
     // one would let a remote name any host it likes, and the remote's host
@@ -1658,6 +1669,13 @@ mod tests {
             let help = syntax_help(url);
             assert!(help.contains("https://github.com/o/r/pull/5"), "{help}");
         }
+        // Past GitHub's cap the hint still names the spelling, number as
+        // written; only a reference is held to the cap.
+        let help = syntax_help("https://github.com/o/r/pulls/10000000");
+        assert!(
+            help.contains("https://github.com/o/r/pull/10000000"),
+            "{help}"
+        );
         // A file that happens to live under a `pulls` directory.
         assert!(!is_tracker_url(
             "https://github.com/acme/app/blob/main/pulls/5"
@@ -1721,6 +1739,16 @@ mod tests {
                 Some("gitlab.com"),
                 "{url}"
             );
+        }
+        // Local paths, by git's own rule: scp-like syntax has no `/` before
+        // its colon, and a lone letter before it is a Windows drive.
+        for path in [
+            "C:/mirror/app",
+            r"C:\mirror\app",
+            "/srv/git:mirror/app.git",
+            "./a:b/app.git",
+        ] {
+            assert_eq!(split_remote(path), None, "{path}");
         }
     }
 
