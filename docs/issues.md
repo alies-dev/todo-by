@@ -74,7 +74,7 @@ Two rules enforce that. curl is used only for github.com, so the `Authorization`
 - github.com is always trusted.
 - A remote on gitlab.com, codeberg.org or bitbucket.org is ignored.
 - One more host is trusted when every remaining `origin` and `upstream` remote names that host. Remotes on two different hosts trust neither, and a local path takes no part.
-- If any remote's host can't be read (an IPv6 literal, say), no remote host is trusted.
+- If the host of `origin` or `upstream` can't be read (an IPv6 literal, say), no remote host is trusted.
 
 For any other host, `gh` falls back to its per-host keyring, or fails closed. Your own GitHub Enterprise instance keeps working, because it is the one your remote names. Trust is separate from bare `#123`: a foreign remote rules that form out, but does not stop the other remote's host from being trusted.
 

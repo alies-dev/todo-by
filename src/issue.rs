@@ -1257,17 +1257,17 @@ fn trusted_remote_host(dir: &Path) -> Option<String> {
 /// Whether git reads a remote as a local path rather than a URL or an
 /// scp-like `host:path`: a `file://` URL, anything with a `/` before its
 /// first colon or no colon at all, and, on Windows only, a drive letter.
+/// The drive comes first, as in git: `C://mirror/app` is a path there, not
+/// a URL with scheme `C`.
 fn is_local_path(url: &str) -> bool {
+    let bytes = url.as_bytes();
+    if cfg!(windows) && bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
     if let Some((scheme, _)) = url_scheme(url) {
         return scheme.eq_ignore_ascii_case("file");
     }
-    let bytes = url.as_bytes();
-    let drive =
-        cfg!(windows) && bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    match url.find(':') {
-        Some(colon) => drive || url[..colon].contains('/'),
-        None => true,
-    }
+    url.find(':').is_none_or(|colon| url[..colon].contains('/'))
 }
 
 /// The scheme of a URL-style remote and the rest after `://`. Only a real
@@ -1341,9 +1341,11 @@ pub fn parse_remote_url(url: &str) -> Option<Repo> {
 
 /// Splits a remote into its host and its path, for [`parse_remote_url`].
 fn split_remote(url: &str) -> Option<(&str, &str)> {
+    if is_local_path(url) {
+        return None;
+    }
     let (scheme, rest) = match url_scheme(url) {
         Some((scheme, rest)) => (Some(scheme), rest),
-        None if is_local_path(url) => return None,
         None => (None, url),
     };
     // A URL's authority also ends at a query or a fragment, and may be all
@@ -1788,6 +1790,10 @@ mod tests {
             let expected = (!cfg!(windows)).then(|| (&remote[..1], path));
             assert_eq!(split_remote(remote), expected, "{remote}");
         }
+        // On Windows the drive wins over a scheme-looking `C://`; elsewhere
+        // `C` is a scheme and `mirror` the host.
+        let expected = (!cfg!(windows)).then_some(("mirror", "app"));
+        assert_eq!(split_remote("C://mirror/app"), expected);
         // An IPv6 literal's colons are not separators.
         for (remote, host) in [
             ("ssh://git@[::1]:2222/team/app.git", "[::1]"),
