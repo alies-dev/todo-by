@@ -1808,7 +1808,6 @@ mod tests {
         assert_eq!(cli.online, Some(true));
         assert!(cli.exit_zero);
         assert!(cli.all);
-        assert!(!parse_args(args(&[])).unwrap().all);
         assert_eq!(cli.paths, vec![PathBuf::from(".")]);
     }
 

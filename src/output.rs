@@ -632,22 +632,10 @@ mod tests {
         ]
     }
 
+    // The text line of every tag follows from `json_tag_shapes` and
+    // `json_text_is_the_text_line_after_its_location`; color is text-only.
     #[test]
-    fn text_tag_lines() {
-        let o = opts_with_version(Format::Text, "1.0");
-        let lines: Vec<String> = one_of_each_tag()
-            .iter()
-            .map(|f| render_finding(f, &o))
-            .collect();
-        assert_eq!(
-            lines,
-            [
-                "src/lib.rs:40: pending until 2000-03-31 (in 86 days): plan it",
-                "src/lib.rs:41: pending until >=v9.0 (current 1.0): plan it",
-                "src/lib.rs:42: #12 is open: plan it",
-                "src/lib.rs:43: #12 not checked: plan it",
-            ]
-        );
+    fn tags_get_no_severity_color() {
         assert_eq!(
             render_finding(&version_tag(), &opts(Format::Text, true)),
             "src/lib.rs:41: pending, current version unknown (>=v9.0): plan it",

@@ -143,26 +143,24 @@ fn an_unknown_current_version_keeps_its_tags_unchecked_and_still_fails() {
 #[test]
 fn all_is_a_usage_error_with_the_github_format() {
     let dir = tree("github", PENDING);
-    for (args, env) in [
-        (&["--all", "--format", "github"][..], &[][..]),
+    for (args, env, error) in [
+        (
+            &["--all", "--format", "github"][..],
+            &[][..],
+            "--all is not supported with the github format;",
+        ),
         // Auto-selected in Actions counts too: the user never asked for
         // it, so the error has to say where it came from.
-        (&["--all"][..], &[("GITHUB_ACTIONS", "true")][..]),
+        (
+            &["--all"][..],
+            &[("GITHUB_ACTIONS", "true")][..],
+            "--all is not supported with the github format (auto-selected in GitHub Actions);",
+        ),
     ] {
         let out = run(args, &dir, env);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
-        assert!(
-            stderr(&out).contains("--all is not supported with the github format"),
-            "{}",
-            stderr(&out)
-        );
+        assert!(stderr(&out).contains(error), "{}", stderr(&out));
     }
-    let out = run(&["--all"], &dir, &[("GITHUB_ACTIONS", "true")]);
-    assert!(
-        stderr(&out).contains("(auto-selected in GitHub Actions)"),
-        "{}",
-        stderr(&out)
-    );
     fs::remove_dir_all(&dir).unwrap();
 }

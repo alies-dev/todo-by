@@ -67,7 +67,7 @@ In JSON, a tag is a record in the same path and line order as findings, with the
 
 An issue reference that GitHub answered with an error (not found, no access) is still an `issue-error` finding, not a tag. A tag record does not tell a pipeline that the run failed, so check the exit status, not only the JSON.
 
-Under `--all` the summary object gains `"tags": N`, the number of `type: tag` records. It counts only those records: a deadline inside the `--warn` window is a `due-soon` finding, not a tag. A deadline calendar therefore reads both, since every date record that is not overdue carries `days_until_due`:
+Under `--all` the summary object gains `"tags": N`, the number of `type: tag` records; a deadline inside the `--warn` window is a `due-soon` finding, not a tag. A deadline calendar therefore reads both, since every date record that is not overdue carries `days_until_due`:
 
 ```console
 todo-by --all --format json --exit-zero | jq -r 'select(has("days_until_due")) | [.deadline,.path,.line,.message] | @tsv'
