@@ -58,9 +58,16 @@ fn fake_transports(_bin: &Path, _log: &Path) {}
 fn a_foreign_remote_never_reaches_a_transport() {
     // The second spelling is the same host written fully qualified, which
     // once slipped past an exact comparison and was trusted with tokens.
-    for (name, remote) in [
-        ("plain", "git@gitlab.com:grp/proj.git"),
-        ("fqdn", "git@gitlab.com.:grp/proj.git"),
+    // The third is an origin whose slug GitHub would refuse: it must not be
+    // dropped, letting the GitHub upstream answer for `#N`.
+    for (name, origin, upstream) in [
+        ("plain", "git@gitlab.com:grp/proj.git", None),
+        ("fqdn", "git@gitlab.com.:grp/proj.git", None),
+        (
+            "invalid-slug",
+            "https://gitlab.com/team_ops/app.git",
+            Some("https://github.com/acme/app.git"),
+        ),
     ] {
         let dir = std::env::temp_dir().join(format!(
             "todo-by-foreign-remote-{name}-{}",
@@ -78,7 +85,11 @@ fn a_foreign_remote_never_reaches_a_transport() {
         )))
         .expect("PATH");
 
-        for args in [&["init", "-q"][..], &["remote", "add", "origin", remote]] {
+        let mut setup = vec![vec!["init", "-q"], vec!["remote", "add", "origin", origin]];
+        if let Some(upstream) = upstream {
+            setup.push(vec!["remote", "add", "upstream", upstream]);
+        }
+        for args in &setup {
             let mut git = Command::new("git");
             git.args(args).current_dir(&repo);
             isolated(&mut git, &global_config);
