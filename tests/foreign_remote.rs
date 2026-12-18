@@ -58,7 +58,8 @@ fn fake_transports(_bin: &Path, _log: &Path) {}
 fn a_foreign_remote_never_reaches_a_transport() {
     // The second spelling is the same host written fully qualified, which
     // once slipped past an exact comparison and was trusted with tokens.
-    // The third is an origin whose slug GitHub would refuse: it must not be
+    // The others are origins GitHub would refuse (a slug outside its
+    // charset, a query hiding another host, no path at all): none may be
     // dropped, letting the GitHub upstream answer for `#N`.
     for (name, origin, upstream) in [
         ("plain", "git@gitlab.com:grp/proj.git", None),
@@ -66,6 +67,16 @@ fn a_foreign_remote_never_reaches_a_transport() {
         (
             "invalid-slug",
             "https://gitlab.com/team_ops/app.git",
+            Some("https://github.com/acme/app.git"),
+        ),
+        (
+            "query",
+            "https://gitlab.com?ref=@other.example/team/app.git",
+            None,
+        ),
+        (
+            "no-path",
+            "https://gitlab.com",
             Some("https://github.com/acme/app.git"),
         ),
     ] {

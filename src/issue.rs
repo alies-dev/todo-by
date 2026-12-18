@@ -1236,8 +1236,14 @@ fn split_remote(url: &str) -> Option<(&str, &str)> {
         Some((scheme, rest)) => (Some(scheme), rest),
         None => (None, url),
     };
+    // A URL's authority also ends at a query or a fragment, and may be all
+    // there is: the host must still come out, so the foreign-host check
+    // runs on it and the empty path then fails GitHub's slug rules.
     let (authority, path) = match scheme {
-        Some(_) => rest.split_once('/')?,
+        Some(_) => {
+            let rest = rest.split(['?', '#']).next()?;
+            rest.split_once('/').unwrap_or((rest, ""))
+        }
         None => rest.split_once(':')?,
     };
     // User info belongs to the authority only: an `@` in the path read as
@@ -1601,10 +1607,13 @@ mod tests {
         for url in [
             "https://gitlab.com/team/app@other.example/team/app.git",
             "git@gitlab.com:team/app@other.example/team/app.git",
+            "https://gitlab.com?ref=@other.example/team/app.git",
+            "https://gitlab.com#@other.example/team/app.git",
+            "https://gitlab.com",
         ] {
             assert_eq!(
-                parse_remote_url(url).map(|r| r.host),
-                Some("gitlab.com".to_string()),
+                split_remote(url).map(|(host, _)| host),
+                Some("gitlab.com"),
                 "{url}"
             );
         }
