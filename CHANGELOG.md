@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Every JSON finding gains three keys after `message`: `severity` (`warning` for a deadline due soon, `error` otherwise, the same split that picks `::warning` or `::error` and decides whether findings exit 1), `trigger` (the trigger exactly as written, whatever its kind), and `text` (the text format line without its `path:line: ` prefix and without color). A consumer no longer has to rebuild the human-readable line or know which key holds the trigger for each kind. Existing keys keep their names, order and bytes.
+
+### Fixed
+
+- A tag with no message no longer prints a dangling `: ` in text output: the line ends at the reason.
+
 ## [0.5.0] - 2026-08-26
 
 ### Changed

@@ -151,84 +151,88 @@ fn issue_error_phrase(written: &str, detail: &str) -> String {
     }
 }
 
-fn render_text(f: &Finding, opts: &RenderOpts) -> String {
-    let (phrase, color) = match &f.kind {
-        Kind::Overdue { written, .. } => (format!("overdue since {written}"), RED),
-        Kind::InvalidDate { written } => (invalid_date_message(written), RED),
-        Kind::DueSoon { deadline, .. } => {
-            let n = days_between(opts.today, *deadline);
-            (format!("due in {} ({deadline})", plural_days(n)), YELLOW)
-        }
-        Kind::VersionReached { written } => {
-            let current = opts
-                .current_version
-                .as_deref()
-                .expect("VersionReached always has a resolved current_version");
-            (format!("version {current} reached ({written})"), RED)
-        }
-        Kind::InvalidTrigger { written } => (invalid_trigger_message(written), RED),
-        Kind::IssueClosed {
-            written,
-            state,
-            url,
-        } => (issue_closed_phrase(written, state, url), RED),
-        Kind::IssueError { written, detail } => (issue_error_phrase(written, detail), RED),
-        Kind::VersionPending { .. } | Kind::IssuePending { .. } => {
-            unreachable!("resolved or dropped in main")
-        }
-    };
-    let phrase = if opts.color {
-        format!("{color}{phrase}{RESET}")
-    } else {
-        phrase
-    };
-    format!("{}:{}: {}: {}", f.file, f.line, phrase, f.message)
+/// "warning" for DueSoon, "error" for everything else. The one place that
+/// decides it: the exit code, the GitHub command, the text color and the
+/// JSON `severity` key all read it from here.
+fn severity(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::DueSoon { .. } => "warning",
+        _ => "error",
+    }
 }
 
-fn render_github(f: &Finding, today: Date, current_version: Option<&str>) -> String {
-    let (command, title) = match &f.kind {
-        Kind::Overdue { written, .. } => ("error", format!("todo-by overdue since {written}")),
-        Kind::InvalidDate { written } => (
-            "error",
-            format!("todo-by {}", invalid_date_message(written)),
-        ),
+/// The trigger exactly as the scanner captured it.
+fn trigger(kind: &Kind) -> &str {
+    match kind {
+        Kind::Overdue { written, .. }
+        | Kind::DueSoon { written, .. }
+        | Kind::InvalidDate { written }
+        | Kind::VersionPending { written, .. }
+        | Kind::VersionReached { written }
+        | Kind::InvalidTrigger { written }
+        | Kind::IssuePending { written, .. }
+        | Kind::IssueClosed { written, .. }
+        | Kind::IssueError { written, .. } => written,
+    }
+}
+
+/// Why a finding fired, the phrase every format leads with.
+fn reason(kind: &Kind, today: Date, current_version: Option<&str>) -> String {
+    match kind {
+        Kind::Overdue { written, .. } => format!("overdue since {written}"),
+        Kind::InvalidDate { written } => invalid_date_message(written),
         Kind::DueSoon { deadline, .. } => {
             let n = days_between(today, *deadline);
-            (
-                "warning",
-                format!("todo-by due in {} ({deadline})", plural_days(n)),
-            )
+            format!("due in {} ({deadline})", plural_days(n))
         }
         Kind::VersionReached { written } => {
             let current =
                 current_version.expect("VersionReached always has a resolved current_version");
-            (
-                "error",
-                format!("todo-by version {current} reached ({written})"),
-            )
+            format!("version {current} reached ({written})")
         }
-        Kind::InvalidTrigger { written } => (
-            "error",
-            format!("todo-by {}", invalid_trigger_message(written)),
-        ),
+        Kind::InvalidTrigger { written } => invalid_trigger_message(written),
         Kind::IssueClosed {
             written,
             state,
             url,
-        } => (
-            "error",
-            format!("todo-by {}", issue_closed_phrase(written, state, url)),
-        ),
-        Kind::IssueError { written, detail } => (
-            "error",
-            format!("todo-by {}", issue_error_phrase(written, detail)),
-        ),
+        } => issue_closed_phrase(written, state, url),
+        Kind::IssueError { written, detail } => issue_error_phrase(written, detail),
         Kind::VersionPending { .. } | Kind::IssuePending { .. } => {
             unreachable!("resolved or dropped in main")
         }
+    }
+}
+
+/// What text format prints after `path:line: `. A tag with no message
+/// ends at its reason rather than at a dangling `: `.
+fn text_body(phrase: &str, message: &str) -> String {
+    if message.is_empty() {
+        phrase.to_string()
+    } else {
+        format!("{phrase}: {message}")
+    }
+}
+
+fn render_text(f: &Finding, opts: &RenderOpts) -> String {
+    let phrase = reason(&f.kind, opts.today, opts.current_version.as_deref());
+    let phrase = if opts.color {
+        let color = if severity(&f.kind) == "warning" {
+            YELLOW
+        } else {
+            RED
+        };
+        format!("{color}{phrase}{RESET}")
+    } else {
+        phrase
     };
+    format!("{}:{}: {}", f.file, f.line, text_body(&phrase, &f.message))
+}
+
+fn render_github(f: &Finding, today: Date, current_version: Option<&str>) -> String {
+    let title = format!("todo-by {}", reason(&f.kind, today, current_version));
     format!(
-        "::{command} file={},line={},title={}::{}",
+        "::{} file={},line={},title={}::{}",
+        severity(&f.kind),
         gh_escape_property(&f.file),
         f.line,
         gh_escape_property(&title),
@@ -236,115 +240,93 @@ fn render_github(f: &Finding, today: Date, current_version: Option<&str>) -> Str
     )
 }
 
+/// Kind-specific keys sit between `line` and `message`; the keys shared by
+/// every kind follow `message`, so records keep the byte prefix they had
+/// before those keys existed.
 fn render_json_finding(f: &Finding, today: Date, current_version: Option<&str>) -> String {
-    match &f.kind {
-        Kind::Overdue { written, deadline } => {
-            let days = days_between(*deadline, today);
+    let (kind, fields) = match &f.kind {
+        Kind::Overdue { written, deadline } => (
+            "overdue",
             format!(
-                "{{\"type\":\"finding\",\"kind\":\"overdue\",\"path\":\"{}\",\"line\":{},\
-                 \"date\":\"{}\",\"deadline\":\"{deadline}\",\"days_overdue\":{days},\
-                 \"message\":\"{}\"}}",
-                escape_json(&f.file),
-                f.line,
+                "\"date\":\"{}\",\"deadline\":\"{deadline}\",\"days_overdue\":{}",
                 escape_json(written),
-                escape_json(&f.message)
-            )
-        }
-        Kind::DueSoon { written, deadline } => {
-            let days = days_between(today, *deadline);
+                days_between(*deadline, today)
+            ),
+        ),
+        Kind::DueSoon { written, deadline } => (
+            "due-soon",
             format!(
-                "{{\"type\":\"finding\",\"kind\":\"due-soon\",\"path\":\"{}\",\"line\":{},\
-                 \"date\":\"{}\",\"deadline\":\"{deadline}\",\"days_until_due\":{days},\
-                 \"message\":\"{}\"}}",
-                escape_json(&f.file),
-                f.line,
+                "\"date\":\"{}\",\"deadline\":\"{deadline}\",\"days_until_due\":{}",
                 escape_json(written),
-                escape_json(&f.message)
-            )
-        }
-        Kind::InvalidDate { written } => format!(
-            "{{\"type\":\"finding\",\"kind\":\"invalid-date\",\"path\":\"{}\",\"line\":{},\
-             \"date\":\"{}\",\"deadline\":null,\"message\":\"{}\"}}",
-            escape_json(&f.file),
-            f.line,
-            escape_json(written),
-            escape_json(&f.message)
+                days_between(today, *deadline)
+            ),
+        ),
+        Kind::InvalidDate { written } => (
+            "invalid-date",
+            format!("\"date\":\"{}\",\"deadline\":null", escape_json(written)),
         ),
         Kind::VersionReached { written } => {
             let current =
                 current_version.expect("VersionReached always has a resolved current_version");
-            format!(
-                "{{\"type\":\"finding\",\"kind\":\"version-reached\",\"path\":\"{}\",\"line\":{},\
-                 \"constraint\":\"{}\",\"current_version\":\"{}\",\"message\":\"{}\"}}",
-                escape_json(&f.file),
-                f.line,
-                escape_json(written),
-                escape_json(current),
-                escape_json(&f.message)
+            (
+                "version-reached",
+                format!(
+                    "\"constraint\":\"{}\",\"current_version\":\"{}\"",
+                    escape_json(written),
+                    escape_json(current)
+                ),
             )
         }
-        Kind::InvalidTrigger { written } => {
-            format!(
-                "{{\"type\":\"finding\",\"kind\":\"invalid-trigger\",\"path\":\"{}\",\"line\":{},\
-                 \"constraint\":\"{}\",\"message\":\"{}\"}}",
-                escape_json(&f.file),
-                f.line,
-                escape_json(written),
-                escape_json(&f.message)
-            )
-        }
+        Kind::InvalidTrigger { written } => (
+            "invalid-trigger",
+            format!("\"constraint\":\"{}\"", escape_json(written)),
+        ),
         Kind::IssueClosed {
             written,
             state,
             url,
-        } => format!(
-            "{{\"type\":\"finding\",\"kind\":\"issue-closed\",\"path\":\"{}\",\"line\":{},\
-             \"reference\":\"{}\",\"state\":\"{state}\",\"url\":\"{}\",\"message\":\"{}\"}}",
-            escape_json(&f.file),
-            f.line,
-            escape_json(written),
-            escape_json(url),
-            escape_json(&f.message)
+        } => (
+            "issue-closed",
+            format!(
+                "\"reference\":\"{}\",\"state\":\"{state}\",\"url\":\"{}\"",
+                escape_json(written),
+                escape_json(url)
+            ),
         ),
-        Kind::IssueError { written, detail } => format!(
-            "{{\"type\":\"finding\",\"kind\":\"issue-error\",\"path\":\"{}\",\"line\":{},\
-             \"reference\":\"{}\",\"detail\":\"{}\",\"message\":\"{}\"}}",
-            escape_json(&f.file),
-            f.line,
-            escape_json(written),
-            escape_json(detail),
-            escape_json(&f.message)
+        Kind::IssueError { written, detail } => (
+            "issue-error",
+            format!(
+                "\"reference\":\"{}\",\"detail\":\"{}\"",
+                escape_json(written),
+                escape_json(detail)
+            ),
         ),
         Kind::VersionPending { .. } | Kind::IssuePending { .. } => {
             unreachable!("resolved or dropped in main")
         }
-    }
+    };
+    let text = text_body(&reason(&f.kind, today, current_version), &f.message);
+    format!(
+        "{{\"type\":\"finding\",\"kind\":\"{kind}\",\"path\":\"{}\",\"line\":{},{fields},\
+         \"message\":\"{}\",\"severity\":\"{}\",\"trigger\":\"{}\",\"text\":\"{}\"}}",
+        escape_json(&f.file),
+        f.line,
+        escape_json(&f.message),
+        severity(&f.kind),
+        escape_json(trigger(&f.kind)),
+        escape_json(&text)
+    )
 }
 
-/// Splits findings into error-level (everything except DueSoon) and
-/// warning-level (DueSoon) counts; also drives the exit code in main. The
-/// pending kinds never reach here: main.rs resolves each one or drops it
-/// before rendering.
+/// Splits findings into error-level and warning-level counts per
+/// `severity`; also drives the exit code in main. The pending kinds never
+/// reach here: main.rs resolves each one or drops it before rendering.
 pub fn counts(findings: &[Finding]) -> (usize, usize) {
-    let errors = findings
-        .iter()
-        .filter(|f| {
-            matches!(
-                f.kind,
-                Kind::Overdue { .. }
-                    | Kind::InvalidDate { .. }
-                    | Kind::VersionReached { .. }
-                    | Kind::InvalidTrigger { .. }
-                    | Kind::IssueClosed { .. }
-                    | Kind::IssueError { .. }
-            )
-        })
-        .count();
     let warnings = findings
         .iter()
-        .filter(|f| matches!(f.kind, Kind::DueSoon { .. }))
+        .filter(|f| severity(&f.kind) == "warning")
         .count();
-    (errors, warnings)
+    (findings.len() - warnings, warnings)
 }
 
 fn plural(n: usize, word: &str) -> String {
@@ -400,6 +382,7 @@ fn escape_json(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::json::Json;
     use crate::scanner::{Finding, Kind};
 
     fn date(s: &str) -> Date {
@@ -682,7 +665,7 @@ mod tests {
         let line = render_finding(&overdue(), &opts(Format::Json, false));
         assert_eq!(
             line,
-            "{\"type\":\"finding\",\"kind\":\"overdue\",\"path\":\"src/lib.rs\",\"line\":12,\"date\":\"2000-01-01\",\"deadline\":\"2000-01-01\",\"days_overdue\":4,\"message\":\"remove workaround\"}"
+            "{\"type\":\"finding\",\"kind\":\"overdue\",\"path\":\"src/lib.rs\",\"line\":12,\"date\":\"2000-01-01\",\"deadline\":\"2000-01-01\",\"days_overdue\":4,\"message\":\"remove workaround\",\"severity\":\"error\",\"trigger\":\"2000-01-01\",\"text\":\"overdue since 2000-01-01: remove workaround\"}"
         );
     }
 
@@ -691,7 +674,7 @@ mod tests {
         let line = render_finding(&due_soon(), &opts(Format::Json, false));
         assert_eq!(
             line,
-            "{\"type\":\"finding\",\"kind\":\"due-soon\",\"path\":\"src/lib.rs\",\"line\":20,\"date\":\"2000-01-10\",\"deadline\":\"2000-01-10\",\"days_until_due\":5,\"message\":\"drop feature flag\"}"
+            "{\"type\":\"finding\",\"kind\":\"due-soon\",\"path\":\"src/lib.rs\",\"line\":20,\"date\":\"2000-01-10\",\"deadline\":\"2000-01-10\",\"days_until_due\":5,\"message\":\"drop feature flag\",\"severity\":\"warning\",\"trigger\":\"2000-01-10\",\"text\":\"due in 5 days (2000-01-10): drop feature flag\"}"
         );
     }
 
@@ -700,7 +683,7 @@ mod tests {
         let line = render_finding(&invalid(), &opts(Format::Json, false));
         assert_eq!(
             line,
-            "{\"type\":\"finding\",\"kind\":\"invalid-date\",\"path\":\"src/lib.rs\",\"line\":30,\"date\":\"2000-02-30\",\"deadline\":null,\"message\":\"typo'd date\"}"
+            "{\"type\":\"finding\",\"kind\":\"invalid-date\",\"path\":\"src/lib.rs\",\"line\":30,\"date\":\"2000-02-30\",\"deadline\":null,\"message\":\"typo'd date\",\"severity\":\"error\",\"trigger\":\"2000-02-30\",\"text\":\"invalid date 2000-02-30: typo'd date\"}"
         );
     }
 
@@ -712,7 +695,7 @@ mod tests {
         );
         assert_eq!(
             line,
-            "{\"type\":\"finding\",\"kind\":\"version-reached\",\"path\":\"src/api.rs\",\"line\":30,\"constraint\":\">=v2.0\",\"current_version\":\"2.1.0\",\"message\":\"drop legacy endpoint\"}"
+            "{\"type\":\"finding\",\"kind\":\"version-reached\",\"path\":\"src/api.rs\",\"line\":30,\"constraint\":\">=v2.0\",\"current_version\":\"2.1.0\",\"message\":\"drop legacy endpoint\",\"severity\":\"error\",\"trigger\":\">=v2.0\",\"text\":\"version 2.1.0 reached (>=v2.0): drop legacy endpoint\"}"
         );
     }
 
@@ -721,8 +704,85 @@ mod tests {
         let line = render_finding(&invalid_version_syntax(), &opts(Format::Json, false));
         assert_eq!(
             line,
-            "{\"type\":\"finding\",\"kind\":\"invalid-trigger\",\"path\":\"src/api.rs\",\"line\":31,\"constraint\":\">=v2.x\",\"message\":\"remove thing\"}"
+            "{\"type\":\"finding\",\"kind\":\"invalid-trigger\",\"path\":\"src/api.rs\",\"line\":31,\"constraint\":\">=v2.x\",\"message\":\"remove thing\",\"severity\":\"error\",\"trigger\":\">=v2.x\",\"text\":\"invalid version constraint \\\">=v2.x\\\": remove thing\"}"
         );
+    }
+
+    /// One finding of every kind that reaches rendering, for the
+    /// properties that must hold across all of them.
+    fn one_of_each_kind() -> Vec<Finding> {
+        vec![
+            overdue(),
+            due_soon(),
+            invalid(),
+            version_reached(),
+            invalid_version_syntax(),
+            issue_finding(closed("#9", "closed")),
+            issue_finding(Kind::IssueError {
+                written: "#9".to_string(),
+                detail: "not found".to_string(),
+            }),
+        ]
+    }
+
+    #[test]
+    fn json_text_is_the_text_line_after_its_location() {
+        for message in ["drop \"it\"", ""] {
+            for mut f in one_of_each_kind() {
+                f.message = message.to_string();
+                let line = render_finding(&f, &opts_with_version(Format::Text, "2.1.0"));
+                let json = render_finding(&f, &opts_with_version(Format::Json, "2.1.0"));
+                let record = crate::json::parse(&json).expect("valid JSON");
+                let text = record.get("text").and_then(Json::as_str).expect("text");
+                assert_eq!(format!("{}:{}: {text}", f.file, f.line), line, "{json}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_message_leaves_no_trailing_separator() {
+        let mut f = overdue();
+        f.message = String::new();
+        assert_eq!(
+            render_finding(&f, &opts(Format::Text, false)),
+            "src/lib.rs:12: overdue since 2000-01-01"
+        );
+        assert_eq!(
+            render_finding(&f, &opts(Format::Text, true)),
+            "src/lib.rs:12: \x1b[31moverdue since 2000-01-01\x1b[0m"
+        );
+        let json = render_finding(&f, &opts(Format::Json, false));
+        assert!(
+            json.ends_with(
+                "\"message\":\"\",\"severity\":\"error\",\"trigger\":\"2000-01-01\",\
+                 \"text\":\"overdue since 2000-01-01\"}"
+            ),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn only_due_soon_is_a_warning_in_every_format() {
+        let mut warnings = Vec::new();
+        for f in one_of_each_kind() {
+            let json = render_finding(&f, &opts_with_version(Format::Json, "2.1.0"));
+            let record = crate::json::parse(&json).expect("valid JSON");
+            let severity = record.get("severity").and_then(Json::as_str).unwrap();
+            let gh = render_finding(&f, &opts_with_version(Format::Github, "2.1.0"));
+            assert!(gh.starts_with(&format!("::{severity} ")), "{gh} vs {json}");
+            if severity == "warning" {
+                warnings.push(
+                    record
+                        .get("kind")
+                        .and_then(Json::as_str)
+                        .unwrap()
+                        .to_string(),
+                );
+            } else {
+                assert_eq!(severity, "error", "{json}");
+            }
+        }
+        assert_eq!(warnings, ["due-soon"]);
     }
 
     #[test]
