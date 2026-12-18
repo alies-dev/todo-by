@@ -20,10 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A tag with no message no longer prints a dangling `: ` in text output: the line ends at the reason.
-- Issue links to GitLab, Jira, Gitea and Forgejo, Bitbucket, and any issue link on gitlab.com, codeberg.org or bitbucket.org, get one finding naming the tracker as unsupported, offline as well as online, instead of being sent to `gh` as a GitHub Enterprise host or ignored as prose. [docs/issues.md](https://github.com/alies-dev/todo-by/blob/main/docs/issues.md) lists the exact shapes, and the GitHub Enterprise links that still take precedence.
+- Recognizable tracker URL shapes from GitLab, Jira, Gitea and Forgejo, and Bitbucket, and any issue link on gitlab.com, codeberg.org or bitbucket.org, get one finding naming the tracker as unsupported, offline as well as online, instead of being sent to `gh` as a GitHub Enterprise host or ignored as prose. [docs/issues.md](https://github.com/alies-dev/todo-by/blob/main/docs/issues.md) lists the exact shapes; a self-hosted `/o/r/issues/N` still takes the GitHub Enterprise path.
 - A github.com `owner/repo/pulls/N` link is reported with the `/pull/N` URL to write, and an issue link whose owner or repository is `-` is reported as invalid.
-- With `--online`, a bare issue number in a checkout whose `origin` or `upstream` is on gitlab.com, codeberg.org or bitbucket.org is reported instead of being sent to `gh` with the environment tokens. Offline it is counted as not checked, as before.
-- A git remote's host is read from its authority only, so an `@`, a query or a `//` later in the remote can no longer name another host and have it trusted with the environment tokens. A remote on one of the three hosts above is never trusted, and no longer stops the other remote's host from being trusted.
+- With `--online` and without a configured `repo`, a bare issue number in a checkout whose `origin` or `upstream` is on gitlab.com, codeberg.org or bitbucket.org is reported instead of being sent to `gh` with the environment tokens. Offline it is counted as not checked, as before.
+- A git remote's host is read from its authority only, so an `@`, a query or a `//` later in the remote can no longer name another host and have it trusted with the environment tokens. A remote on one of the three hosts above is never trusted, and no longer stops the other remote's host from being trusted; two remotes on different hosts still trust neither.
 
 ## [0.5.0] - 2026-08-26
 

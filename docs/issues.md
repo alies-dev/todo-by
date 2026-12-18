@@ -22,7 +22,7 @@ A tag can fire once a GitHub issue or pull request closes.
 | `https://github.com/o/r/pulls/5` | rejected, quoting the `/pull/5` URL to write instead; only right after owner/repo, since anywhere else `pulls` is a directory |
 | `.../-/r/issues/5` | rejected: no GitHub owner or repository is named `-` |
 
-Two exceptions keep these rules from catching GitHub's own links, on any host but the three named above. A valid GitHub reference ending the path wins, since a GitHub Enterprise subpath may itself contain `-/issues/12`. And a route behind a `blob`, `tree` or `raw` segment is a file path, so it stays prose.
+Two exceptions keep these rules from catching GitHub's own links, on any host but the three named above. A valid GitHub reference ending the path wins, since a GitHub Enterprise subpath may itself contain `-/issues/12`. And a route behind a `blob`, `tree` or `raw` segment that follows owner/repo and a ref is a file path, so it stays prose. On github.com, which has no subpath, only `owner/repo/issues/N` and `owner/repo/pull/N` are references.
 
 ## The marker
 
@@ -69,7 +69,13 @@ There is no HTTP client inside `todo-by`. It shells out, which is what keeps the
 
 **An environment token only ever reaches a host this checkout named.** A tag names its own host and a tag is repository content, so a comment reading `todo-by https://evil.example/o/r/issues/1` must not be able to make a CI run hand `$GITHUB_TOKEN` to whatever host it names.
 
-Two rules enforce that. curl is used only for github.com, so the `Authorization` header cannot go anywhere else. And `gh`, which reads `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` out of the environment on its own, gets all four removed from its environment unless the host is github.com or the one host your `origin` and `upstream` remotes point at. Remotes on two different hosts trust neither, and a remote on gitlab.com, codeberg.org or bitbucket.org is never trusted. `gh` then falls back to its per-host keyring, or fails closed. Your own GitHub Enterprise instance keeps working, because it is the one your remote names.
+Two rules enforce that. curl is used only for github.com, so the `Authorization` header cannot go anywhere else. And `gh`, which reads `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` out of the environment on its own, gets all four removed from its environment unless the host is trusted:
+
+- github.com is always trusted.
+- A remote on gitlab.com, codeberg.org or bitbucket.org is ignored.
+- One more host is trusted when every remaining `origin` and `upstream` remote names that host. Remotes on two different hosts trust neither.
+
+For any other host, `gh` falls back to its per-host keyring, or fails closed. Your own GitHub Enterprise instance keeps working, because it is the one your remote names. Trust is separate from bare `#123`: a foreign remote rules that form out, but does not stop the other remote's host from being trusted.
 
 `--hostname` is always passed to `gh`, github.com included, since a `GH_HOST` in the environment would otherwise redirect every `#123` to an enterprise instance.
 
