@@ -38,7 +38,7 @@ Don't pipe the diff itself (`git diff | todo-by -`). Line numbers then point int
 
 Every JSON finding carries, after `message`:
 
-- `severity`: `warning` for a deadline that is due soon, `error` for everything else (the same split as `::warning` and `::error`, and only `error` fails the run)
+- `severity`: `warning` for a deadline that is due soon, `error` for everything else (the same split as `::warning` and `::error`; an `error` finding is what makes a completed scan exit `1`, unless `--exit-zero`)
 - `trigger`: the trigger exactly as written in the tag
 - `text`: what text output prints after `path:line: `, without color
 
@@ -48,8 +48,8 @@ Every JSON finding carries, after `message`:
 
 | Code | Meaning |
 |---|---|
-| `0` | nothing due (warnings alone still exit 0) |
-| `1` | at least one finding |
+| `0` | no `error` finding (warnings alone still exit 0) |
+| `1` | at least one `error` finding |
 | `2` | usage, config, or I/O error, or nothing left that the scan was allowed to read |
 
 `--exit-zero` turns `1` into `0` but leaves `2` alone, so a broken run still fails.
