@@ -222,6 +222,34 @@ fn a_foreign_remote_never_reaches_a_transport() {
 }
 
 #[test]
+fn remotes_on_two_enterprise_hosts_trust_neither() {
+    // An enterprise token belongs to one instance, and nothing says which
+    // of the two it is.
+    let fixture = concat!(
+        "// todo-",
+        "by https://ghe-b.example/team/app/issues/5 the other host\n",
+    );
+    let checkout = Checkout::new(
+        "two-hosts",
+        &[
+            ("origin", "https://ghe-a.corp/team/app.git"),
+            ("upstream", "https://ghe-b.example/team/app.git"),
+        ],
+        fixture,
+    );
+    let (_, calls) = checkout.run();
+    if SPY {
+        let requests: Vec<&str> = calls.lines().filter(|l| l.contains("graphql")).collect();
+        assert_eq!(requests.len(), 1, "{calls}");
+        assert!(
+            requests[0].starts_with("gh token= ")
+                && requests[0].contains("--hostname ghe-b.example"),
+            "{calls}"
+        );
+    }
+}
+
+#[test]
 fn a_foreign_upstream_does_not_cost_the_origin_its_trust() {
     // The foreign upstream rules out bare `#N`, but the origin's host is
     // still this checkout's own, so a link to it keeps the token.

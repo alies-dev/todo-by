@@ -388,7 +388,10 @@ pub fn syntax_help(written: &str) -> String {
     if let Some(help) = unsupported_spelling(written) {
         return help;
     }
-    if written.starts_with("http") {
+    if written
+        .get(..4)
+        .is_some_and(|s| s.eq_ignore_ascii_case("http"))
+    {
         format!("invalid issue URL {written:?} (write https://github.com/owner/repo/issues/123)")
     } else {
         format!("invalid issue reference {written:?} (write #123, or the full issue URL)")
@@ -498,7 +501,7 @@ pub fn resolve(
     // the same tree, and letting it decide their fate would make the
     // reported findings depend on which host happened to be tried first.
     let mut dead: Vec<String> = Vec::new();
-    let mut remote_hosts: Option<Vec<String>> = None;
+    let mut remote_host: Option<Option<String>> = None;
     for batch in batches(&targets, &repos) {
         let repo = &repos[batch[0].0];
         if dead.contains(&repo.host) {
@@ -522,9 +525,10 @@ pub fn resolve(
         // comment. The remotes are consulted at most once, and only if a
         // non-github.com host actually turns up.
         let trusted = repo.host == "github.com"
-            || remote_hosts
-                .get_or_insert_with(|| trusted_remote_hosts(dir))
-                .contains(&repo.host);
+            || remote_host
+                .get_or_insert_with(|| trusted_remote_host(dir))
+                .as_deref()
+                == Some(repo.host.as_str());
         let (url, body) = request(&repos, &batch);
         let sent = transport
             .as_ref()
@@ -1211,16 +1215,19 @@ fn default_repo(dir: &Path) -> Result<Repo, String> {
     }
 }
 
-/// The hosts of this checkout's own remotes, which are trusted with the
-/// environment tokens. Kept apart from [`default_repo`]: a foreign or
-/// ambiguous remote rules out bare `#N`, but says nothing against a link to
-/// the other remote's host. A foreign host is never trusted.
-fn trusted_remote_hosts(dir: &Path) -> Vec<String> {
-    ["origin", "upstream"]
+/// The host of this checkout's own remotes, which is trusted with the
+/// environment tokens. Kept apart from [`default_repo`]: a foreign remote
+/// rules out bare `#N`, but says nothing against a link to the other
+/// remote's host. A foreign host is never trusted, and two remotes on
+/// different hosts trust neither, since an enterprise token belongs to one
+/// instance and nothing says which.
+fn trusted_remote_host(dir: &Path) -> Option<String> {
+    let mut hosts = ["origin", "upstream"]
         .into_iter()
         .filter_map(|name| remote_repo(dir, name)?.ok())
-        .map(|repo| repo.host)
-        .collect()
+        .map(|repo| repo.host);
+    let host = hosts.next()?;
+    hosts.all(|other| other == host).then_some(host)
 }
 
 /// A git remote as `#N` sees it: `Err(host)` when it is on one of
@@ -1827,6 +1834,7 @@ mod tests {
     fn syntax_help_names_the_right_spelling() {
         assert!(syntax_help("#12x").contains("#123"));
         assert!(syntax_help("https://github.com/o/r").contains("issues/123"));
+        assert!(syntax_help("HTTPS://github.com/o/r").starts_with("invalid issue URL"));
     }
 
     #[test]
