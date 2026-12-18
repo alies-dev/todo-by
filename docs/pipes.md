@@ -1,10 +1,10 @@
 # Connecting todo-by to other tools
 
-`--format json` prints one object per finding, then a summary (see [Usage](usage.md)). Each finding carries `path`, `line`, `kind`, `message`, `severity` (`error` or `warning`), `trigger`, and `text` (the text format line without its `path:line: ` prefix). Paths start with `./` when you scan the current directory. The recipes below turn that stream into review comments, issues, release notes, and a commit hook.
+`--format json` prints one object per finding, then a summary (see [Usage](usage.md)). Each finding carries `path`, `line`, `kind`, `message`, `severity` (`error` or `warning`), `trigger`, and `text` (the text format line without its `path:line: ` prefix). Paths start with `./` when you scan the current directory. The recipes below turn that stream into review comments, issues, release notes, a commit hook, and a job summary.
 
-The shell scripts of the four recipes below were run against a throwaway repository, and each recipe says what could not be run. The install step below was not run. They assume `jq` is available, as it is on GitHub's runners.
+The shell scripts of the five recipes below were run against a throwaway repository, and each recipe says what could not be run. The install step below was not run. They assume `jq` is available, as it is on GitHub's runners.
 
-**The JSON recipes need the first release after 0.5.0.** Findings in 0.5.0 end at `message`, and `severity`, `trigger`, and `text` arrive in the release after it (see the [changelog](https://github.com/alies-dev/todo-by/blob/main/CHANGELOG.md)). Recipes 1 and 2 read those keys, so install that release or a newer one. Recipe 3 reads only fields that 0.5.0 already has, and the pre-commit hook ships in that same later release.
+**The JSON recipes need the first release after 0.5.0.** Findings in 0.5.0 end at `message`, and `severity`, `trigger`, and `text` arrive in the release after it (see the [changelog](https://github.com/alies-dev/todo-by/blob/main/CHANGELOG.md)). Recipes 1, 2, and 5 read those keys, so install that release or a newer one. Recipe 3 reads only fields that 0.5.0 already has, and the pre-commit hook ships in that same later release.
 
 The workflows below call `todo-by` by name, so the install step from [CI](ci.md) has to put its directory on `PATH` for later steps. Replace the two values with the release you want and the checksum from its `sha256.sum`:
 
@@ -162,3 +162,30 @@ pre-commit builds the binary with Cargo the first time, so the machine needs a R
 - Binary files never reach `todo-by`, because the hook only takes files pre-commit types as `text`.
 
 `pre-commit try-repo <path to a checkout> todo-by --files app.ts` runs the hook before a release exists, provided `.pre-commit-hooks.yaml` is committed or staged there.
+
+## 5. Job summary table
+
+The job log lists findings among other output. This step also writes every finding as a table to the run's summary page. It needs the install step from above and a checkout with `fetch-depth: 0`.
+
+```yaml
+      - name: Scan for due tags
+        run: |
+          status=0
+          findings=$(mktemp)
+          todo-by --warn 14 --format json > "$findings" || status=$?
+          rows=$(jq -r 'select(.type == "finding") | [
+              "`\(.path | ltrimstr("./")):\(.line)`",
+              .severity,
+              (.text | gsub("\\|"; "\\|")),
+              (if .url then "[link](\(.url))" else "" end)
+            ] | "| " + join(" | ") + " |"' "$findings")
+          if [ -n "$rows" ]; then
+            printf '### todo-by\n\n| Location | Severity | Reason | Link |\n| --- | --- | --- | --- |\n%s\n' \
+              "$rows" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+```
+
+`todo-by` runs without `--exit-zero`, and `|| status=$?` keeps its exit code through the table step: the job fails with `1` on error findings and with `2` on a broken scan (bad config, unreadable tree), and warnings alone exit `0`. The script has no pipe from `todo-by`, so it behaves the same under both GitHub shells: a step without `shell:` runs `bash -e {0}`, while `shell: bash` adds `-o pipefail`. The `||` is what stops `-e` from ending the step before the table is written. The `json` format writes the `url` key only on `issue-closed` findings, so that is the only row with a link. A `|` in a tag's message is escaped to `\|` so it stays in its cell. When nothing is found, or the scan fails before reporting, nothing is written to the summary. Add `--online` to also list closed issue references.
+
+The script ran locally under both `bash -e` and `bash -eo pipefail` with a temporary `GITHUB_STEP_SUMMARY`: findings with a `|` in a message, a warning only run (exit `0`), no findings, and a nonexistent path (exit `2`). The link column was checked with a stub that prints an `issue-closed` record in the shape the real binary emits, because `--online` was not run. The workflow and the summary page were not run.
